@@ -4,6 +4,11 @@
 
 $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 
+# Test sandbox: when CLIPPICKER_SANDBOX is set (by tests\run-tests.ps1), every folder the
+# scripts use (Highlights, save folder, Videos, history) lives under it, and the registry and
+# fixed paths like C:\Medal are ignored, so tests never touch the player's real clips.
+$script:Sandbox = $env:CLIPPICKER_SANDBOX
+
 function Format-Num {
     # Culture-proof number formatting for ffmpeg arguments (some locales use a decimal comma).
     param([double]$Value, [string]$Format = '0.###')
@@ -89,6 +94,14 @@ function Get-NvidiaFolders {
       Highlights : <TempFilePath>\Highlights - unsaved auto clips, one subfolder per game.
                    These live in TEMP and can be wiped by temp cleanup.
     #>
+    if ($script:Sandbox) {
+        return [pscustomobject]@{
+            SaveFolder   = (Join-Path $script:Sandbox 'Videos\NVIDIA')
+            TempFolder   = (Join-Path $script:Sandbox 'Temp')
+            Highlights   = (Join-Path $script:Sandbox 'Temp\Highlights')
+            FromRegistry = $true
+        }
+    }
     $key = 'HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS'
     $save = $null
     $temp = $null
@@ -130,6 +143,7 @@ function Get-NvidiaFolders {
 }
 
 function Get-VideosFolder {
+    if ($script:Sandbox) { return (Join-Path $script:Sandbox 'Videos') }
     $v = [Environment]::GetFolderPath('MyVideos')
     if (-not $v -and $env:USERPROFILE) { $v = Join-Path $env:USERPROFILE 'Videos' }
     return $v
@@ -159,7 +173,7 @@ function Get-ClipSources {
         # AMD Software (Adrenalin) ReLive. Any path-like value under its DVR key is tried too.
         $amd = @()
         $key = 'HKCU:\Software\AMD\DVR'
-        if (Test-Path -Path $key -ErrorAction SilentlyContinue) {
+        if (-not $script:Sandbox -and (Test-Path -Path $key -ErrorAction SilentlyContinue)) {
             $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
             if ($p) {
                 foreach ($prop in $p.PSObject.Properties) {
@@ -179,7 +193,8 @@ function Get-ClipSources {
         # Xbox Game Bar saves to the "Captures" known folder.
         $cap = $null
         $usf = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
-        $p = Get-ItemProperty -Path $usf -ErrorAction SilentlyContinue
+        $p = $null
+        if (-not $script:Sandbox) { $p = Get-ItemProperty -Path $usf -ErrorAction SilentlyContinue }
         if ($p) {
             $v = $p.'{EDC0FE71-98D8-4F4A-B920-C8DC133CB165}'
             if ($v) { $cap = [Environment]::ExpandEnvironmentVariables([string]$v) }
@@ -191,7 +206,7 @@ function Get-ClipSources {
     if ($Recorder -eq 'All' -or $Recorder -eq 'Medal') {
         $med = @()
         if ($videos) { $med += (Join-Path $videos 'Medal') }
-        $med += 'C:\Medal'
+        if (-not $script:Sandbox) { $med += 'C:\Medal' }
         foreach ($m in $med) { $list += [pscustomobject]@{ Recorder = 'Medal'; Role = 'Saved'; Path = $m } }
     }
 
@@ -412,11 +427,13 @@ function Get-KillMoment {
 
     $onsets = @()
     foreach ($i in $picked) {
+        # Several windows of one burst can tie; step back to where the burst starts.
         $peak = -100.0
+        $first = [math]::Max(0, $i - 6)
         $last = [math]::Min($n - 1, $i + 3)
-        for ($j = $i; $j -le $last; $j++) { if ($dbs[$j] -gt $peak) { $peak = $dbs[$j] } }
+        for ($j = $first; $j -le $last; $j++) { if ($dbs[$j] -gt $peak) { $peak = $dbs[$j] } }
         $on = $i
-        for ($j = $i; $j -le $last; $j++) { if ($dbs[$j] -ge $peak - 3) { $on = $j; break } }
+        for ($j = $first; $j -le $last; $j++) { if ($dbs[$j] -ge $peak - 3) { $on = $j; break } }
         $onsets += [math]::Round($times[$on], 2)
     }
 
@@ -552,6 +569,7 @@ function Get-TimeWindow {
 
 function Get-DataDir {
     $base = $env:LOCALAPPDATA
+    if ($script:Sandbox) { $base = $script:Sandbox }
     if (-not $base) { $base = $env:TEMP }
     $d = Join-Path $base 'clip-picker'
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }

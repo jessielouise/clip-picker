@@ -38,7 +38,7 @@ Or from a clone of this repository, in PowerShell:
 ```powershell
 $dest = "$env:USERPROFILE\.claude\skills\clip-picker"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Copy-Item -Recurse -Force SKILL.md, player.md, scripts $dest
+Copy-Item -Recurse -Force SKILL.md, player.md, scripts, tests $dest
 ```
 
 Then start a new Claude Code session and say:
@@ -55,9 +55,30 @@ folder, so the archive has `clip-picker\SKILL.md` at its top:
 ```powershell
 $tmp = Join-Path $env:TEMP 'clip-picker-zip'
 New-Item -ItemType Directory -Force -Path "$tmp\clip-picker" | Out-Null
-Copy-Item -Recurse -Force SKILL.md, player.md, README.md, scripts "$tmp\clip-picker"
+Copy-Item -Recurse -Force SKILL.md, player.md, README.md, scripts, tests "$tmp\clip-picker"
 Compress-Archive -Force -Path "$tmp\clip-picker" -DestinationPath clip-picker.zip
 ```
+
+## Check it works (1 minute)
+
+After installing, run the test kit once:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\clip-picker\tests\run-tests.ps1"
+```
+
+It makes small fake clips (a test pattern with a loud "kill" at a known second) in a
+throwaway folder and runs every script against them: kill detection, frames, streaks,
+saving, reels with slow-mo, captions, music and vertical copies, the size target, history,
+the bests board, auto-save and cleanup. Your real clips, Videos folder, history and Recycle
+Bin are never touched. It prints PASS / FAIL / WARN for about 75 checks and saves a full
+report to `%TEMP%\clip-picker-test-report.txt`; send that file along when reporting a problem.
+A WARN for "libx264, not NVENC" is normal without an NVIDIA card.
+
+Options: `-Keep` keeps the test folder to look at the videos, `-Shell pwsh` runs the scripts in
+PowerShell 7, `-IncludeScheduledTask` also adds and removes the auto-save scheduled task.
+
+Or just tell Claude "test clip picker".
 
 ## Example prompts
 
@@ -90,6 +111,7 @@ Compress-Archive -Force -Path "$tmp\clip-picker" -DestinationPath clip-picker.zi
 | `scripts/history.ps1` | Rates clips, shows recent activity, and builds the personal-bests page (`clip-picker personal bests.html` in your save folder). |
 | `scripts/autosave.ps1` | Copies new NVIDIA Highlights out of Temp (never deletes). Run by a Claude Code start-up hook or a scheduled task. |
 | `scripts/install-autosave.ps1` | Adds, checks or removes the optional "clip-picker autosave" scheduled task (current user, no admin). |
+| `tests/run-tests.ps1` | The test kit: fake clips in a sandbox, every script checked, PASS / FAIL report. |
 | `scripts/clean-temp.ps1` | Lists Temp clips (older than N days, the last N minutes / hours / days, any date range, or chosen ones) and deletes them only when you say yes, to the Recycle Bin. |
 
 History (what was reviewed, rated, saved, deleted) and board thumbnails live in

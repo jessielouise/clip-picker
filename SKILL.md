@@ -1,6 +1,6 @@
 ---
 name: clip-picker
-description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a recap of their best kills from a session or night, captions or music on a reel, a clip for Discord, TikTok or YouTube, slow-mo or a thumbnail, asks for new clips since last time or their personal bests, wants clips auto-saved, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker".
+description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a recap of their best kills from a session or night, captions or music on a reel, a clip for Discord, TikTok or YouTube, slow-mo or a thumbnail, asks for new clips since last time or their personal bests, wants clips auto-saved, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker" or "test clip picker".
 ---
 
 # Clip picker
@@ -359,6 +359,22 @@ folder) and `TempFilePath` as REG_BINARY UTF-16LE strings; decode with
 `<TempFilePath>\Highlights\<Game>\`. Explain that unsaved Highlights are temporary and that
 temp cleanup (Windows Storage Sense, disk cleanup tools) can delete them, so good ones
 should be saved promptly.
+
+## Testing and troubleshooting
+
+When the player says "test clip picker", after installing or updating, or when a script
+fails in a way you can't explain, run the test kit:
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\tests\run-tests.ps1"
+```
+
+It works in a throwaway sandbox (fake clips; the real clips, history and Recycle Bin are
+never touched) and prints PASS / FAIL / WARN lines and `RESULT: n passed, n failed, n warnings`.
+Summarise it: all good, or which checks failed and what that breaks. The full output of every
+script is in the `REPORT:` file; read it to diagnose a failure. "libx264, not NVENC" is a normal
+warning without an NVIDIA card. Add `-IncludeScheduledTask` only if the player wants the
+scheduled task tested (it is added and removed again).
 
 ## PowerShell 5.1 notes (for any ad-hoc commands)
 
