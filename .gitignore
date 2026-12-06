@@ -7,3 +7,6 @@ clip-picker-test-*/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Release builds go in GitHub Releases, not the repo
+*.zip

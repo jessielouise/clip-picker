@@ -66,14 +66,14 @@ Highlights), so they don't apply.
 
 ## Install
 
-**Mac:** from a clone of this repository (or the unzipped `clip-picker.zip`):
+**Mac:** from a clone of this repository (or the unzipped `clip-picker.zip` from the [latest release](https://github.com/jessielouise/clip-picker/releases/latest)):
 
 ```bash
 mkdir -p ~/.claude/skills/clip-picker
 cp -R SKILL.md player.md scripts tests ~/.claude/skills/clip-picker/
 ```
 
-**Windows, quickest:** extract `clip-picker.zip` into `%USERPROFILE%\.claude\skills\` (the zip already
+**Windows, quickest:** download `clip-picker.zip` from the [latest release](https://github.com/jessielouise/clip-picker/releases/latest) and extract it into `%USERPROFILE%\.claude\skills\` (the zip already
 contains a `clip-picker` folder).
 
 Or on Windows from a clone of this repository, in PowerShell:
@@ -92,7 +92,7 @@ Claude checks ffmpeg, your graphics card and where your clips are, then asks a f
 questions in one message (gamertag, games, recorder, Discord limit, reel style) and fills in
 `player.md` for you. You can also edit `player.md` by hand.
 
-To rebuild the zip, copy the skill files into a folder named `clip-picker` and zip that
+To build the zip for a release, copy the skill files into a folder named `clip-picker` and zip that
 folder, so the archive has `clip-picker\SKILL.md` at its top:
 
 ```powershell
@@ -202,3 +202,7 @@ feed line, and corrects the time if needed. Reels are cut a few seconds before e
 - Mac support has not yet been run on a real Mac. Run the test kit first and send the report
   if anything fails. Auto-save and Temp cleanup don't apply on a Mac; hardware encoding needs
   an Apple-silicon Mac (Intel Macs fall back to libx264, which is slower but works).
+
+## License
+
+[MIT](LICENSE)
