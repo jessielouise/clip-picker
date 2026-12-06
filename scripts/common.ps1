@@ -546,3 +546,121 @@ function Get-TimeWindow {
     else { $label = $from.ToString('yyyy-MM-dd HH:mm', $script:Inv) + ' to ' + $to.ToString('yyyy-MM-dd HH:mm', $script:Inv) }
     return [pscustomobject]@{ From = $from; To = $to; Label = $label }
 }
+
+# ---- history (what was seen, rated, saved, reeled, deleted) -----------------------
+# Kept in %LOCALAPPDATA%\clip-picker\history.csv so it survives skill updates.
+
+function Get-DataDir {
+    $base = $env:LOCALAPPDATA
+    if (-not $base) { $base = $env:TEMP }
+    $d = Join-Path $base 'clip-picker'
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    return $d
+}
+
+function Get-HistoryFile { return (Join-Path (Get-DataDir) 'history.csv') }
+
+function Get-ClipKey {
+    param([string]$Name, $Size)
+    return ($Name + '|' + [string]$Size)
+}
+
+function Get-ClipSnapshot {
+    # Everything the history needs about a clip, read while the file still exists.
+    param([Parameter(Mandatory = $true)]$File)
+    if ($File -is [string]) { $File = Get-Item -LiteralPath $File -ErrorAction Stop }
+    return [pscustomobject]@{
+        Name     = $File.Name
+        Size     = $File.Length
+        Game     = Get-ClipGame $File
+        ClipTime = (Get-ClipTime $File).ToString('yyyy-MM-dd HH:mm:ss', $script:Inv)
+        Path     = $File.FullName
+    }
+}
+
+function Add-HistoryRecord {
+    <#
+      Appends one row. Action: seen | rated | saved | autosaved | reel | deleted.
+      Never throws: a history problem must not break the real work.
+    #>
+    param($File, $Snap, [Parameter(Mandatory = $true)][string]$Action,
+          [string]$Tier = '', [string]$Note = '', [string]$Kill = '', [string]$Thumb = '')
+    try {
+        if (-not $Snap) { $Snap = Get-ClipSnapshot $File }
+        $row = [pscustomobject]@{
+            When     = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $script:Inv)
+            Action   = $Action
+            Name     = $Snap.Name
+            Size     = $Snap.Size
+            Game     = $Snap.Game
+            ClipTime = $Snap.ClipTime
+            Tier     = $Tier
+            Note     = $Note
+            Kill     = $Kill
+            Path     = $Snap.Path
+            Thumb    = $Thumb
+        }
+        $row | Export-Csv -LiteralPath (Get-HistoryFile) -Append -NoTypeInformation -Encoding UTF8
+    } catch {
+        Write-Host ('(clip-picker history not updated: ' + $_.Exception.Message + ')')
+    }
+}
+
+function Get-History {
+    $f = Get-HistoryFile
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    try { return @(Import-Csv -LiteralPath $f) } catch { return @() }
+}
+
+function Get-SavedIndex {
+    # name|size -> full path, for every clip in the recorders' saved folders and the save folder.
+    $roots = @(Get-ClipSources -Recorder All | Where-Object { $_.Role -eq 'Saved' -and $_.Exists } | ForEach-Object { $_.Path })
+    $outRoot = Get-OutputRoot
+    if ((Test-Path -LiteralPath $outRoot) -and ($roots -notcontains $outRoot)) { $roots += $outRoot }
+    $index = @{}
+    foreach ($r in $roots) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue)) {
+            $index[(Get-ClipKey $f.Name $f.Length)] = $f.FullName
+        }
+    }
+    return $index
+}
+
+function Copy-ClipVerified {
+    <#
+      Copies a clip into $Dir (never moves or deletes). Returns an object with
+      Status = SAVED | ALREADY_SAVED | FAILED, Target and Message.
+    #>
+    param([Parameter(Mandatory = $true)]$Src, [Parameter(Mandatory = $true)][string]$Dir)
+    if ($Src -is [string]) { $Src = Get-Item -LiteralPath $Src }
+    if (-not (Test-Path -LiteralPath $Dir)) { New-Item -ItemType Directory -Path $Dir -Force | Out-Null }
+    $target = Join-Path $Dir $Src.Name
+    if ($target -eq $Src.FullName) { return [pscustomobject]@{ Status = 'ALREADY_SAVED'; Target = $target; Message = '' } }
+    if (Test-Path -LiteralPath $target) {
+        if ((Get-Item -LiteralPath $target).Length -eq $Src.Length) {
+            return [pscustomobject]@{ Status = 'ALREADY_SAVED'; Target = $target; Message = '' }
+        }
+        $base = [IO.Path]::GetFileNameWithoutExtension($Src.Name)
+        $k = 2
+        do {
+            $target = Join-Path $Dir ('{0} ({1}){2}' -f $base, $k, $Src.Extension)
+            $k++
+        } while (Test-Path -LiteralPath $target)
+    }
+    try {
+        Copy-Item -LiteralPath $Src.FullName -Destination $target
+    } catch {
+        return [pscustomobject]@{ Status = 'FAILED'; Target = $target; Message = $_.Exception.Message }
+    }
+    $copy = Get-Item -LiteralPath $target
+    if ($copy.Length -ne $Src.Length) {
+        return [pscustomobject]@{ Status = 'FAILED'; Target = $target; Message = ('size mismatch ({0} vs {1} bytes); the original was left in place' -f $copy.Length, $Src.Length) }
+    }
+    return [pscustomobject]@{ Status = 'SAVED'; Target = $target; Message = '' }
+}
+
+function Get-TierRank {
+    param([string]$Tier)
+    switch ($Tier) { 'S' { return 4 } 'A' { return 3 } 'B' { return 2 } 'C' { return 1 } }
+    return 0
+}

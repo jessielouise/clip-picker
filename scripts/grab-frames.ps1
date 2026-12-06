@@ -34,6 +34,8 @@
   Review at most this many clips, newest first (default 40).
 .PARAMETER IncludeSaved
   NVIDIA only: also look in the NVIDIA save folder. Other recorders' folders are always searched.
+.PARAMETER NewOnly
+  Skip clips already looked at in an earlier review (from the clip-picker history).
 .PARAMETER NoKillDetect
   Skip the loudness scan and assume the kill is at 85% of each clip.
 
@@ -50,6 +52,7 @@ param(
     [int]$StreakGap = 45,
     [int]$Max = 40,
     [switch]$IncludeSaved,
+    [switch]$NewOnly,
     [switch]$NoKillDetect
 )
 
@@ -103,6 +106,28 @@ foreach ($x in $found) {
 }
 $found = $unique
 
+# What earlier reviews saw / rated (key = name|size).
+$history = @(Get-History)
+$lastSeen = $null
+$prevTier = @{}
+$seenKeys = @{}
+foreach ($h in $history) {
+    $key = Get-ClipKey $h.Name $h.Size
+    $seenKeys[$key] = $true
+    if ($h.Action -eq 'rated' -and $h.Tier) { $prevTier[$key] = $h.Tier + ' (' + $h.When.Substring(0, 10) + ')' }
+    if ($h.Action -eq 'seen') { $lastSeen = $h.When }
+}
+if ($lastSeen) { Write-Output ('LAST_REVIEW: ' + $lastSeen) }
+if ($NewOnly) {
+    $before = $found.Count
+    $found = @($found | Where-Object { -not $seenKeys.ContainsKey((Get-ClipKey $_.File.Name $_.File.Length)) })
+    Write-Output ('NEW_ONLY: {0} of {1} clip(s) not reviewed before' -f $found.Count, $before)
+    if ($found.Count -eq 0 -and $before -gt 0) {
+        Write-Output 'NO_NEW_CLIPS'
+        exit 0
+    }
+}
+
 if ($found.Count -eq 0) {
     Write-Output 'NO_CLIPS'
     Write-Output 'Searched:'
@@ -127,6 +152,7 @@ $framesDir = Join-Path (Join-Path $env:TEMP 'clip-picker') $stamp
 New-Item -ItemType Directory -Path $framesDir -Force | Out-Null
 
 $rows = @()
+$rowsByPath = @{}
 $timeOf = @{}
 $n = 0
 $streak = 0
@@ -169,7 +195,11 @@ foreach ($c in $clips) {
     foreach ($p in @($sheet, $killJpg, $strip, $end97)) { if (-not (Test-Path -LiteralPath $p)) { $missing += $p } }
     if ($missing.Count -gt 0) { Write-Warning ('Frame extraction failed for: ' + ($missing -join ', ')) }
 
+    $ck = Get-ClipKey $c.File.Name $c.File.Length
+    $rated = 'new'
+    if ($prevTier.ContainsKey($ck)) { $rated = $prevTier[$ck] } elseif ($seenKeys.ContainsKey($ck)) { $rated = 'seen before' }
     $timeOf[$n] = $c.Time
+    $rowsByPath[$c.File.FullName] = $true
     $rows += [pscustomobject]@{
         N         = $n
         Recorder  = $c.Recorder
@@ -179,6 +209,7 @@ foreach ($c in $clips) {
         Seconds   = [math]::Round($dur, 1)
         MB        = [math]::Round($c.File.Length / 1MB, 1)
         Streak    = $streak
+        Rated     = $rated
         Kill      = $km.Time
         KillConf  = $km.Confidence
         KillAlt   = $km.Alternatives
@@ -211,6 +242,10 @@ foreach ($g in $groups) {
         if ($deaths.Count -gt 0) { $line += ' - died in clip ' + (($deaths | ForEach-Object { $_.N }) -join ', ') }
         Write-Output $line
     }
+}
+
+foreach ($c in $clips) {
+    if ($rowsByPath.ContainsKey($c.File.FullName)) { Add-HistoryRecord -File $c.File -Action 'seen' }
 }
 
 Write-Output ('FRAMES_DIR: ' + $framesDir)

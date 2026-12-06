@@ -2,8 +2,10 @@
 
 A [Claude Code](https://claude.com/claude-code) skill that finds your best game clips on
 Windows, works out the exact moment of each kill, and turns them into tight videos: reels
-with slow-mo and transitions, vertical 9:16 copies for TikTok / YouTube Shorts, and
-thumbnails. Built around Fortnite, with ranking guides for Valorant, CS2, Apex, Call of Duty,
+and session recaps with slow-mo, transitions, captions and your own music, vertical 9:16
+copies for TikTok / YouTube Shorts, and thumbnails. It remembers what it has already
+reviewed, keeps a personal-bests board, and can auto-save new clips before Windows cleans
+them up. Built around Fortnite, with ranking guides for Valorant, CS2, Apex, Call of Duty,
 Overwatch 2, Marvel Rivals and more.
 
 Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar** and **Medal**.
@@ -63,9 +65,13 @@ Compress-Archive -Force -Path "$tmp\clip-picker" -DestinationPath clip-picker.zi
 - "pick my best clip" / "what was my best kill tonight?"
 - "rank my Valorant clips from the last 3 hours"
 - "make a reel of my back-to-back kills with slow-mo"
+- "make a recap of tonight's best kills with captions and my music (D:\Music\track.mp3)"
+- "anything good since last time?"
+- "show me my personal bests"
 - "make that a vertical for TikTok" / "give it a thumbnail"
 - "make it small enough for Discord"
 - "where did my clips go?"
+- "auto-save my clips" / "turn auto-save off"
 - "clear the old clips out of Temp" / "delete the last hour of clips" / "delete everything from Saturday night"
 - "pick my best kill from last weekend"
 
@@ -80,8 +86,14 @@ Compress-Archive -Force -Path "$tmp\clip-picker" -DestinationPath clip-picker.zi
 | `scripts/grab-frames.ps1` | Finds clips, detects each kill moment, makes a contact sheet, kill frame, kill strip and end frame per clip; spots kill streaks. |
 | `scripts/frame-at.ps1` | Stills at chosen times, to double-check a kill or pick a thumbnail. |
 | `scripts/save-clip.ps1` | Copies clips to `<save folder>\<Game>\` and checks the copy. Never moves or deletes. |
-| `scripts/make-reel.ps1` | Cuts around each kill (no dead time): slow-mo, transitions, vertical 9:16, thumbnail, Discord size target. |
+| `scripts/make-reel.ps1` | Cuts around each kill (no dead time): slow-mo, transitions, captions, music, vertical 9:16, thumbnail, Discord size target; recap ordering. |
+| `scripts/history.ps1` | Rates clips, shows recent activity, and builds the personal-bests page (`clip-picker personal bests.html` in your save folder). |
+| `scripts/autosave.ps1` | Copies new NVIDIA Highlights out of Temp (never deletes). Run by a Claude Code start-up hook or a scheduled task. |
+| `scripts/install-autosave.ps1` | Adds, checks or removes the optional "clip-picker autosave" scheduled task (current user, no admin). |
 | `scripts/clean-temp.ps1` | Lists Temp clips (older than N days, the last N minutes / hours / days, any date range, or chosen ones) and deletes them only when you say yes, to the Recycle Bin. |
+
+History (what was reviewed, rated, saved, deleted) and board thumbnails live in
+`%LOCALAPPDATA%\clip-picker\`, so they survive updating the skill.
 
 Saved clips and reels go to the NVIDIA app's save folder (usually `Videos\NVIDIA\<Game>`), or
 `Videos\Clips\<Game>` if you don't use the NVIDIA app. Scratch frames go to
@@ -109,3 +121,7 @@ feed line, and corrects the time if needed. Reels are cut a few seconds before e
   in `player.md`.
 - The rubric is most detailed for Fortnite's default HUD; other games use shorter guides.
 - Clip cleanup only touches Temp (NVIDIA Highlights), never saved folders, and always asks first.
+- Auto-save is NVIDIA-only (the other recorders already save to a normal folder) and is only
+  set up when you ask. The scheduled task may flash a console window briefly when it runs.
+- Music: use tracks you have the rights to; TikTok, YouTube and Instagram may mute or block
+  copyrighted songs. Captions need a font from `C:\Windows\Fonts` (Impact or Arial Bold).

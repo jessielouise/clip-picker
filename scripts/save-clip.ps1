@@ -58,42 +58,18 @@ foreach ($p in $paths) {
     if (-not $g) { $g = Get-ClipGame $src }
     $dir = $Dest
     if (-not $dir) { $dir = Join-Path $root $g }
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-
-    $target = Join-Path $dir $src.Name
-    if ($target -eq $src.FullName) {
-        Write-Output ('ALREADY_SAVED: ' + $target)
-        continue
-    }
-    if (Test-Path -LiteralPath $target) {
-        if ((Get-Item -LiteralPath $target).Length -eq $src.Length) {
-            Write-Output ('ALREADY_SAVED: ' + $target)
-            continue
-        }
-        # Same name, different size: keep both.
-        $base = [IO.Path]::GetFileNameWithoutExtension($src.Name)
-        $k = 2
-        do {
-            $target = Join-Path $dir ('{0} ({1}){2}' -f $base, $k, $src.Extension)
-            $k++
-        } while (Test-Path -LiteralPath $target)
-    }
-
-    try {
-        Copy-Item -LiteralPath $src.FullName -Destination $target
-    } catch {
-        Write-Output ('FAILED: copy error for ' + $src.FullName + ': ' + $_.Exception.Message)
+    $r = Copy-ClipVerified -Src $src -Dir $dir
+    if ($r.Status -eq 'FAILED') {
+        Write-Output ('FAILED: ' + $src.FullName + ': ' + $r.Message)
         $failed++
         continue
     }
-
-    $copy = Get-Item -LiteralPath $target
-    if ($copy.Length -eq $src.Length) {
-        Write-Output ('SAVED: {0} ({1} MB)' -f $target, (Format-Num ($copy.Length / 1MB) '0.0'))
+    if ($r.Status -eq 'SAVED') {
+        Write-Output ('SAVED: {0} ({1} MB)' -f $r.Target, (Format-Num ($src.Length / 1MB) '0.0'))
     } else {
-        Write-Output ('FAILED: size mismatch for {0} ({1} vs {2} bytes). The original was left in place.' -f $target, $copy.Length, $src.Length)
-        $failed++
+        Write-Output ('ALREADY_SAVED: ' + $r.Target)
     }
+    Add-HistoryRecord -File $src -Action 'saved' -Note $r.Target
 }
 
 if ($failed -gt 0) { exit 1 }

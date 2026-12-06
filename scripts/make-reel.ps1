@@ -56,6 +56,26 @@
   Game name for the default folder and filename (default: from the first clip).
 .PARAMETER TargetMB
   Aim for about this many MB (e.g. 10, 50, 500 for Discord). Applies to the vertical copy too.
+.PARAMETER KeepOrder
+  Play the clips in the order given instead of time order (e.g. a recap that saves the best
+  kill for last). -KillAt, -SlowClips, -Captions and -ThumbClip then follow that order.
+.PARAMETER SlowClips
+  Slow-mo only these clips, 1-based in play order, e.g. "3" or "2,5". Implies -SlowMo.
+.PARAMETER Name
+  Label used in the default file name instead of "<N>-kill reel", e.g. "recap".
+.PARAMETER Captions
+  On-screen text per clip in play order, separated by |, e.g. "|DOUBLE KILL|+10,000 XP".
+  Leave a slot empty for no caption. Shown big at the top centre from just before each kill
+  for about 2.5 s, sized to stay inside the vertical crop. Keep each under ~25 characters.
+.PARAMETER CaptionFont
+  A .ttf/.otf font file for captions (default: Impact, else Arial Bold, from Windows\Fonts).
+.PARAMETER Music
+  An audio file (mp3, m4a, wav...) mixed under the game sound, looped if short, faded in
+  and out. Use the player's own music; the player is responsible for having the rights.
+.PARAMETER MusicVolume
+  Music level, 0-1.5 (default 0.25, quietly under the game).
+.PARAMETER MusicStart
+  Start the music this many seconds into the track (default 0).
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File make-reel.ps1 "C:\...\a.mp4" "C:\...\b.mp4" -SlowMo -Vertical
@@ -80,7 +100,15 @@ param(
     [int]$ThumbClip = 0,
     [string]$Out = '',
     [string]$Game = '',
-    [double]$TargetMB = 0
+    [double]$TargetMB = 0,
+    [switch]$KeepOrder,
+    [string]$SlowClips = '',
+    [string]$Name = '',
+    [string]$Captions = '',
+    [string]$CaptionFont = '',
+    [string]$Music = '',
+    [ValidateRange(0.0, 1.5)][double]$MusicVolume = 0.25,
+    [double]$MusicStart = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -125,7 +153,7 @@ foreach ($it in $items) {
     }
     $clipsInfo += [pscustomobject]@{ File = $it; Time = (Get-ClipTime $it); Info = $mi }
 }
-$clipsInfo = @($clipsInfo | Sort-Object Time)
+if (-not $KeepOrder) { $clipsInfo = @($clipsInfo | Sort-Object Time) }
 $count = $clipsInfo.Count
 
 # ---- kill moments ---------------------------------------------------------------
@@ -153,6 +181,16 @@ for ($i = 0; $i -lt $count; $i++) {
     $kills += [pscustomobject]@{ Time = $k; Conf = $conf }
 }
 
+# ---- which clips get slow-mo ------------------------------------------------------
+$slowSet = @()
+if ($SlowClips) {
+    foreach ($tok in $SlowClips.Split(',')) {
+        $v = ConvertTo-Num $tok
+        if ($null -ne $v) { $slowSet += [int]$v }
+    }
+    $SlowMo = $true
+}
+
 # ---- cut points -------------------------------------------------------------------
 # Real-world timeline: a clip's filename time is roughly its END, so it starts at Time - dur.
 $segs = @()
@@ -170,7 +208,7 @@ for ($i = 0; $i -lt $count; $i++) {
     }
 
     $contiguous = $false
-    if ($i -gt 0 -and -not $Full) {
+    if ($i -gt 0 -and -not $Full -and $c.Time -gt $clipsInfo[$i - 1].Time) {
         $p = $segs[$i - 1]
         $prevEnd = $p.ClipStart.AddSeconds($p.End)
         $thisStart = $clipStart.AddSeconds($s)
@@ -187,12 +225,15 @@ for ($i = 0; $i -lt $count; $i++) {
     # Slow-mo window, in seconds from the start of this cut.
     $slowA = -1.0; $slowB = -1.0
     $kl = $k - $s
-    if ($SlowMo -and $kl -gt 0.3 -and $kl -lt $len - 0.2) {
+    $slowThis = $SlowMo -and ($slowSet.Count -eq 0 -or $slowSet -contains ($i + 1))
+    if ($slowThis -and $kl -gt 0.3 -and $kl -lt $len - 0.2) {
         $slowA = [math]::Max(0.0, $kl - 0.5)
         $slowB = [math]::Min($len, $kl + 0.7)
     }
     $outLen = $len
     if ($slowA -ge 0) { $outLen = $len + ($slowB - $slowA) * (1.0 / $SlowFactor - 1.0) }
+    $killOut = $kl
+    if ($slowA -ge 0) { $killOut = $slowA + ($kl - $slowA) / $SlowFactor }
 
     $segs += [pscustomobject]@{
         N          = $i + 1
@@ -208,6 +249,7 @@ for ($i = 0; $i -lt $count; $i++) {
         SlowTo     = $(if ($slowA -ge 0) { [math]::Round($slowB, 2) } else { '' })
         Join       = ''
         ClipStart  = $clipStart
+        KillOut    = $killOut
     }
     if ($i -gt 0) {
         if ($contiguous -or $Transition -eq 'none') { $segs[$i].Join = 'cut' } else { $segs[$i].Join = $Transition }
@@ -242,7 +284,7 @@ $audioK = 160
 $videoK = 0
 if ($TargetMB -gt 0) {
     $audioK = 128
-    if (-not $allAudio) { $audioK = 0 }
+    if (-not $allAudio -and -not $Music) { $audioK = 0 }
     # 1 MB = 1,000,000 bytes here, with ~8% headroom for the container.
     $totalK = ($TargetMB * 1000000 * 8 * 0.92) / 1000 / $total
     $videoK = [math]::Floor($totalK - $audioK)
@@ -267,8 +309,10 @@ if (-not $Out) {
     $t0 = $clipsInfo[0].Time
     $date = $t0.ToString('yyyy.MM.dd', $script:Inv)
     $clock = $t0.ToString('HH.mm.ss', $script:Inv)
-    if ($count -eq 1) { $name = '{0} {1} - kill {2}' -f $Game, $date, $clock }
+    if ($Name) { $name = '{0} {1} - {2} {3}' -f $Game, $date, $Name, $clock }
+    elseif ($count -eq 1) { $name = '{0} {1} - kill {2}' -f $Game, $date, $clock }
     else { $name = '{0} {1} - {2}-kill reel {3}' -f $Game, $date, $count, $clock }
+    $name = $name.Split([IO.Path]::GetInvalidFileNameChars()) -join '_'
     if ($TargetMB -gt 0) { $name += (' (' + (Format-Num $TargetMB '0.#') + 'MB)') }
     $Out = Join-Path $dir ($name + '.mp4')
     $k = 2
@@ -277,6 +321,8 @@ if (-not $Out) {
         $k++
     }
 }
+# ffmpeg later runs from a scratch folder, so make the path absolute now.
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $outDir = Split-Path -Parent $Out
 if ($outDir -and -not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 $outBase = Join-Path $outDir ([IO.Path]::GetFileNameWithoutExtension($Out))
@@ -332,8 +378,10 @@ for ($i = 0; $i -lt $count; $i++) {
 # Join the cuts: continuous footage gets a hard cut, separate kills get the transition.
 $accV = 'sv0'; $accA = 'sa0'
 $accLen = $segs[0].OutLength
+$segOutStart = @(0.0)
 for ($i = 1; $i -lt $count; $i++) {
     $d = $fades[$i - 1]
+    $segOutStart += ($accLen - $d)
     if ($d -gt 0) {
         $chains += ('[{0}][sv{1}]xfade=transition={2}:duration={3}:offset={4}[jv{1}]' -f $accV, $i, $Transition, (& $F $d), (& $F ($accLen - $d)))
         if ($allAudio) { $chains += ('[{0}][sa{1}]acrossfade=d={2}[ja{1}]' -f $accA, $i, (& $F $d)) }
@@ -350,16 +398,86 @@ for ($i = 1; $i -lt $count; $i++) {
     $accV = 'jv' + $i
     $accA = 'ja' + $i
 }
+# ---- captions -------------------------------------------------------------------
+# ffmpeg runs from a scratch folder holding a copy of the font and one text file per
+# caption, so no Windows path or text ever needs filter escaping.
+$work = Join-Path (Join-Path $env:TEMP 'clip-picker') ('reel-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $work -Force | Out-Null
+$capList = @()
+if ($Captions) { $capList = @($Captions.Split('|')) }
+$draws = @()
+if ($capList.Count -gt 0) {
+    $font = $CaptionFont
+    if (-not $font) {
+        $winFonts = Join-Path $env:WINDIR 'Fonts'
+        foreach ($cand in @('impact.ttf', 'arialbd.ttf', 'segoeuib.ttf', 'arial.ttf')) {
+            $fp = Join-Path $winFonts $cand
+            if (Test-Path -LiteralPath $fp) { $font = $fp; break }
+        }
+    }
+    if (-not $font -or -not (Test-Path -LiteralPath $font)) {
+        Write-Output 'CAPTIONS_SKIPPED: no caption font found (pass -CaptionFont <file.ttf>).'
+    } else {
+        Copy-Item -LiteralPath $font -Destination (Join-Path $work ('font' + [IO.Path]::GetExtension($font))) -Force
+        $fontName = 'font' + [IO.Path]::GetExtension($font)
+        $utf8 = New-Object Text.UTF8Encoding $false
+        # Width of the vertical crop, so captions survive it: up to ~0.68 em per character (wide bold fonts).
+        $safeW = $H * 9.0 / 16.0 * 0.92
+        for ($i = 0; $i -lt [math]::Min($count, $capList.Count); $i++) {
+            $text = $capList[$i].Trim()
+            if (-not $text) { continue }
+            [IO.File]::WriteAllText((Join-Path $work ('cap' + $i + '.txt')), $text, $utf8)
+            $size = [math]::Floor([math]::Min($H / 10.0, $safeW / (0.68 * [math]::Max(1, $text.Length))))
+            $size = [math]::Max($size, [math]::Floor($H / 24.0))
+            $a = [math]::Max(0.0, $segOutStart[$i] + $segs[$i].KillOut - 0.3)
+            $b = [math]::Min($accLen, $a + 2.5)
+            $draws += ('drawtext=fontfile={0}:textfile=cap{1}.txt:expansion=none:fontcolor=white:fontsize={2}:borderw={3}:bordercolor=black:x=(w-text_w)/2:y=h*0.14:enable=''between(t,{4},{5})'':alpha=''min(1,min((t-{4})/0.15,({5}-t)/0.3))''' -f $fontName, $i, $size, [math]::Max(2, [math]::Floor($size / 14)), (& $F $a), (& $F $b))
+        }
+    }
+}
+if ($draws.Count -gt 0) {
+    $chains += ('[{0}]{1}[vcap]' -f $accV, ($draws -join ','))
+    $accV = 'vcap'
+}
+
+# ---- music ----------------------------------------------------------------------------
+$hasMusic = $false
+if ($Music) {
+    if (-not (Test-Path -LiteralPath $Music -PathType Leaf)) {
+        Write-Output ('MUSIC_NOT_FOUND: ' + $Music)
+        exit 1
+    }
+    $hasMusic = $true
+    $mIdx = $count
+    if ($MusicStart -gt 0) { $inArgs += @('-ss', (& $F $MusicStart)) }
+    $inArgs += @('-stream_loop', '-1', '-i', (Resolve-Path -LiteralPath $Music).Path)
+    $fadeOutAt = [math]::Max(0.0, $accLen - 1.5)
+    $chains += ('[{0}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=duration={1},asetpts=PTS-STARTPTS,volume={2},afade=t=in:d=0.5,afade=t=out:st={3}:d=1.5[mus]' -f $mIdx, (& $F $accLen), (& $F $MusicVolume), (& $F $fadeOutAt))
+    if ($allAudio) {
+        $chains += ('[{0}][mus]amix=inputs=2:duration=first:normalize=0[amix]' -f $accA)
+        $accA = 'amix'
+    } else {
+        $accA = 'mus'
+    }
+}
+$hasAudioOut = $allAudio -or $hasMusic
+
 $filter = $chains -join ';'
 
 $pre = $inArgs + @('-filter_complex', $filter, '-map', ('[{0}]' -f $accV))
-if ($allAudio) { $post = @('-map', ('[{0}]' -f $accA), '-c:a', 'aac', '-b:a', ('{0}k' -f $audioK)) } else { $post = @('-an') }
+if ($hasAudioOut) { $post = @('-map', ('[{0}]' -f $accA), '-c:a', 'aac', '-b:a', ('{0}k' -f [math]::Max($audioK, 96))) } else { $post = @('-an') }
 $post += @('-pix_fmt', 'yuv420p', '-movflags', '+faststart')
 
 Write-Output ($segs | Select-Object N, Clip, Kill, KillConf, Start, End, SlowFrom, SlowTo, Join | Format-Table -AutoSize | Out-String -Width 400)
 
-$used = Invoke-Encode -FFmpeg $ffmpeg -Pre $pre -Post $post -Out $Out -VideoK $videoK
+Push-Location -LiteralPath $work
+try {
+    $used = Invoke-Encode -FFmpeg $ffmpeg -Pre $pre -Post $post -Out $Out -VideoK $videoK
+} finally {
+    Pop-Location
+}
 if (-not $used) {
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     Write-Output 'REEL_FAILED: ffmpeg could not encode the reel (see errors above).'
     exit 1
 }
@@ -400,7 +518,7 @@ if ($Vertical) {
     }
     $vOut = $outBase + ' vertical.mp4'
     $vPre = @('-i', $Out, '-filter_complex', $vfil, '-map', '[v]')
-    if ($allAudio) { $vPost = @('-map', '0:a:0', '-c:a', 'copy') } else { $vPost = @('-an') }
+    if ($hasAudioOut) { $vPost = @('-map', '0:a:0', '-c:a', 'copy') } else { $vPost = @('-an') }
     $vPost += @('-movflags', '+faststart')
     $vUsed = Invoke-Encode -FFmpeg $ffmpeg -Pre $vPre -Post $vPost -Out $vOut -VideoK $videoK
     if ($vUsed) {
@@ -409,3 +527,9 @@ if ($Vertical) {
         Write-Output 'VERTICAL_FAILED'
     }
 }
+
+# ---- history and cleanup ------------------------------------------------------------
+for ($i = 0; $i -lt $count; $i++) {
+    Add-HistoryRecord -File $clipsInfo[$i].File -Action 'reel' -Kill (Format-Num $kills[$i].Time '0.00') -Note $Out
+}
+Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

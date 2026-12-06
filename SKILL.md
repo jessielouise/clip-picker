@@ -1,6 +1,6 @@
 ---
 name: clip-picker
-description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a clip for Discord, TikTok or YouTube, wants slow-mo or a thumbnail, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker".
+description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a recap of their best kills from a session or night, captions or music on a reel, a clip for Discord, TikTok or YouTube, slow-mo or a thumbnail, asks for new clips since last time or their personal bests, wants clips auto-saved, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker".
 ---
 
 # Clip picker
@@ -43,6 +43,9 @@ clip paths as separate quoted arguments. If a script prints `FFMPEG_MISSING`, of
 | `frame-at.ps1` | Stills (and strips) at chosen seconds, to check a kill time or pick a thumbnail. |
 | `save-clip.ps1` | Copies clips to `<save folder>\<Game>\` and verifies them. Never moves or deletes. |
 | `make-reel.ps1` | Tight video around each kill: slow-mo, transitions, vertical copy, thumbnail, size target. |
+| `history.ps1` | `rate` a clip (tier, note, thumbnail), `show` recent activity, `board` = personal-bests page. |
+| `autosave.ps1` | Quietly copies new Highlights out of Temp (for a hook or scheduled task). Never deletes. |
+| `install-autosave.ps1` | Adds / checks / removes a Windows scheduled task that runs `autosave.ps1`. Only on request. |
 | `clean-temp.ps1` | Lists Temp clips (older than N days, the last N hours, or chosen ones); deletes only with `-Delete` after the player says yes. |
 
 ## First run and setup
@@ -63,6 +66,8 @@ If `player.md` is missing or still all placeholders, or the player says "set up 
      post to TikTok / YouTube Shorts
    - Reel taste: slow-mo on kills? transitions? vertical copy always / ask / never?
    - Offer to clear old Temp clips after saving? (NVIDIA only)
+   - Auto-save new Highlights out of Temp? (NVIDIA only; see "Auto-save")
+   - Captions on reels? Background music (a file of their own)?
 3. Write their answers into `player.md` (keep the headings; replace placeholders). Then
    offer to look at their latest clips.
 
@@ -78,15 +83,19 @@ Don't ask setup questions again once `player.md` is filled; just use it.
    fine), `-Since` / `-Until "yyyy-MM-dd HH:mm"` for any range ("Saturday's clips", "last
    night"; work out the dates from today's date), `-Game Fortnite`,
    `-Recorder NVIDIA|AMD|Xbox|Medal` (default all), `-Path <file or folder>`, `-IncludeSaved`
-   (NVIDIA saved folder too), `-StreakGap 45`. If it prints `NO_CLIPS`, it lists where it
-   looked: try `-Hours 72`, `-IncludeSaved`, or the player's folders, and tell them.
+   (NVIDIA saved folder too), `-StreakGap 45`, `-NewOnly` (skip clips seen in an earlier
+   review: use it for "any new clips?" / "anything good since last time?"). If it prints
+   `NO_CLIPS`, it lists where it looked: try `-Hours 72`, `-IncludeSaved`, or the player's
+   folders, and tell them. `NO_NEW_CLIPS` means everything was already reviewed;
+   `LAST_REVIEW` says when.
 
    Each clip gets `N, Recorder, Game, Time, Kind, Seconds, MB, Streak, Kill, KillConf,
-   KillAlt, File, Sheet, KillFrame, KillStrip, End97`, then `STREAK n: k kills, clips ...`
+   KillAlt, Rated, File, Sheet, KillFrame, KillStrip, End97`, then `STREAK n: k kills, clips ...`
    lines and `FRAMES_DIR: <path>`.
    - `Kill` = seconds into the clip where the kill happens, found from the loudness spike
      of the shot and elimination sound. `KillConf` is high / medium / low, or `guess` (no
      clear spike: 85% of the clip). `KillAlt` lists other spikes.
+   - `Rated` = `new`, `seen before`, or the tier given in an earlier review (e.g. `A (2026-12-01)`).
 2. **Read every contact sheet** (`Sheet`, 4x2 grid of 8 moments across the clip, left to
    right, top to bottom) to see what each clip is and which are worth a closer look. Skip
    `Kind: Death` clips unless one shows a kill just before the death.
@@ -103,6 +112,10 @@ Don't ask setup questions again once `player.md` is filled; just use it.
 6. **Answer briefly.** Winner first (time, what happened, tier and why, 2-4 lines), then a
    short runner-up list. Say plainly that you judged from still frames, not playback, and
    suggest the player watch the top 1-2. Give the file path.
+   Then **record your verdicts** for the clips worth remembering (the winner and anything
+   B tier or better): `history.ps1 rate "<File>" -Tier A -Note "pickaxe kill, +10,000 XP" -Kill 16.4`
+   (one call per clip; the note is a few words; `-Kill` = the verified kill second, used for
+   the board's thumbnail). Mention the personal-bests board if this beats their best.
 7. **Save the winner** if it is in a Temp folder (NVIDIA Highlights): `save-clip.ps1 "<File>"`.
    It copies to `<save folder>\<Game>\` and verifies the size. Clips already in a recorder's
    saved library don't need saving. Offer to save the runners-up.
@@ -145,8 +158,91 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills
 - It prints a cut table, then `REEL`, `DURATION`, `SIZE_MB`, `ENCODER`, `THUMB`, `VERTICAL`.
   Pass these on. NVENC is used on NVIDIA cards, libx264 elsewhere (slower, same quality).
 
+- **Captions:** `-Captions "|DOUBLE KILL|+10,000 XP"` puts big text at the top centre from
+  just before each kill for ~2.5 s, one slot per clip in play order separated by `|` (empty
+  slot = no caption). Write them from what you saw: "1v3 CLUTCH", "SQUAD WIPE", "PICKAXE KILL",
+  "INFINITE DOWN", "+10,000 XP", "VICTORY ROYALE". Keep each short (under ~25 characters); they
+  are sized to stay inside the vertical crop. Font: Impact, else Arial Bold (`-CaptionFont`).
+- **Music:** `-Music "<file>"` mixes the player's own track under the game sound (looped if
+  short, faded in and out); `-MusicVolume 0.25` (default), `-MusicStart 30` to skip an intro.
+  Only use a file the player gives you or names in `player.md`; never download music. Remind
+  them that platforms may mute or block copyrighted songs.
+- **Order and naming:** `-KeepOrder` plays clips in the order given (all per-clip options
+  follow that order); `-SlowClips "3"` slows only those clips (1-based, play order);
+  `-Name "recap"` names the file `<Game> <date> - recap <time>.mp4`.
+
 Suggested defaults when `player.md` says nothing: one-kill clips plain; 2+ kill reels with
-`-Transition fade`; offer `-SlowMo` for S/A-tier kills and `-Vertical` if they post shorts.
+`-Transition fade`; offer `-SlowMo` for S/A-tier kills, `-Vertical` if they post shorts, and
+captions for S/A-tier moments.
+
+## Session recap
+
+For "make a recap of tonight", "best of my session", "highlight reel of the weekend":
+
+1. Work out the window from their words and today's date (`-Hours`, or `-Since` / `-Until`), and
+   run `grab-frames.ps1` over it.
+2. Review as in the main workflow (sheets for all, strips and end frames for the contenders),
+   verify each chosen kill second, and rank.
+3. Pick the **top 3-5 kills** (the player's `player.md` recap size if set): S and A tier first,
+   then B to fill; skip C unless there's nothing else. Keep a whole `STREAK` together when it is
+   one of the picks (its clips play on as one continuous fight). Never pick death clips.
+4. Order: build up to the best. Put the picks in rising order of tier and save the best kill
+   for last, keeping streak clips adjacent and in time order. If the player asks for
+   chronological, drop `-KeepOrder` and let it sort by time.
+5. Run one `make-reel.ps1` with all picks in that order and `-KeepOrder -Name "recap"`, plus:
+   `-KillAt` with the verified seconds (same order), `-SlowClips` for the S-tier clip(s),
+   `-Captions` for S/A moments, the player's `-Music` if they have one, `-Vertical` if they
+   post shorts, `-TargetMB` if it's for Discord. The thumbnail comes from the last clip (the
+   best) by default.
+6. Tell them what's in it (one line per kill: tier and what happened), the length and size,
+   and where the files are. Record ratings with `history.ps1 rate` and offer the board.
+
+## Personal bests board
+
+`history.ps1 board` writes `clip-picker personal bests.html` (and a `.md` copy) in the save
+folder: all-time top 10, the best 3 of each of the last 12 weeks, and the best 5 per game,
+with thumbnails and links to the clips. It's built from `history.ps1 rate` records, so rate
+good clips whenever you review. Offer it after a new S or A tier clip, or when asked "what's
+my best kill ever / this week?". `history.ps1 show -Days 7` lists recent activity (seen,
+rated, saved, reels, deletions).
+
+## Auto-save
+
+NVIDIA Highlights clips sit in Temp until saved. `autosave.ps1` copies new ones (last 72 h,
+kills only unless `-All`) to `<save folder>\<Game>\` if they have no saved copy yet, checks
+each copy, and never deletes. Two ways to run it automatically; set up either **only when
+the player asks** (or says yes when you offer it during setup):
+
+- **When Claude Code starts** (a SessionStart hook). Add this to the `hooks` section of
+  `~/.claude/settings.json` (create the file if needed; merge with any hooks already there,
+  keep the rest of the file unchanged, and show the player the change):
+
+  ```json
+  {
+    "hooks": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"<SKILL_DIR>/scripts/autosave.ps1\" -Quiet",
+              "timeout": 120
+            }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+  Replace `<SKILL_DIR>` with the real absolute path of this skill's folder, written with
+  forward slashes (e.g. the expanded `%USERPROFILE%` path + `/.claude/skills/clip-picker`), so
+  the command works whichever shell runs hooks. Then run that exact command once to check it.
+  It prints one line when it copied something, which you'll see at the start of the session.
+- **Every 30 minutes, even without Claude** (Windows scheduled task, current user, no admin):
+  `install-autosave.ps1` (`-Every 15` to change, `-Status` to check, `-Remove` to undo).
+
+To run it once by hand: `autosave.ps1`. Its log is `%LOCALAPPDATA%\clip-picker\autosave.log`.
 
 ## Clearing Temp clips
 

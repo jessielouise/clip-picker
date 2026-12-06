@@ -67,15 +67,7 @@ if ($tempRoots.Count -eq 0) {
 }
 
 # Index of saved copies: name|size across every saved folder and the clip-picker save folder.
-$savedRoots = @($sources | Where-Object { $_.Role -eq 'Saved' -and $_.Exists } | ForEach-Object { $_.Path })
-$outRoot = Get-OutputRoot
-if ((Test-Path -LiteralPath $outRoot) -and ($savedRoots -notcontains $outRoot)) { $savedRoots += $outRoot }
-$savedIndex = @{}
-foreach ($r in $savedRoots) {
-    foreach ($f in @(Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue)) {
-        $savedIndex[$f.Name + '|' + $f.Length] = $f.FullName
-    }
-}
+$savedIndex = Get-SavedIndex
 
 # Which clips: -Only list, -LastHours window, or older than -Days.
 $onlyFull = @()
@@ -161,6 +153,8 @@ foreach ($x in $toRemove) {
         Write-Output ('SKIPPED (outside temp folder): ' + $x.File)
         continue
     }
+    $snap = $null
+    try { $snap = Get-ClipSnapshot $fileFull } catch { }
     try {
         if ($Permanent) {
             Remove-Item -LiteralPath $fileFull -Force
@@ -171,6 +165,7 @@ foreach ($x in $toRemove) {
         }
         $done++
         $freed += $x.MB
+        if ($snap) { Add-HistoryRecord -Snap $snap -Action 'deleted' -Note $(if ($Permanent) { 'permanent' } else { 'recycle bin' }) }
     } catch {
         Write-Output ('FAILED: ' + $x.File + ': ' + $_.Exception.Message)
     }

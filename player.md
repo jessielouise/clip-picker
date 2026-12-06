@@ -29,10 +29,14 @@ This file stays on your computer.
 - **Transitions:** `<fade | fadeblack | dissolve | wipeleft | slideleft | zoomin | none>`
 - **Vertical 9:16 copy:** `<always | ask | never>` style `<crop (fill the screen) | fit (whole frame, blurred bars)>`
 - **Seconds before / after each kill:** `<e.g. 4.5 / 2.5>`
+- **Captions:** `<yes for big moments | always | never>`
+- **Music:** `<full path to a track of your own, e.g. D:\Music\track.mp3 | none>` at volume `<0.25>`
+- **Recap size:** `<how many kills in a session recap, e.g. 5>`; order `<best last | in time order>`
 
 ## Housekeeping
 
 - **Offer to clear old Temp clips after saving:** `<yes, older than N days | no>`
+- **Auto-save new Highlights:** `<when Claude starts | every 30 min (scheduled task) | off>`
 
 ## Anything else
 
