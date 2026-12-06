@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Looks in NVIDIA app Highlights (Temp) and saved folders, AMD ReLive, Xbox Game Bar
-  Captures and Medal (or in -Path). For every clip it finds the kill moment from the
+  Captures, Medal and OBS on Windows; OBS (Movies) and screen recordings on macOS; or in -Path. For every clip it finds the kill moment from the
   loudness spike of the shot / elimination sound, then writes into %TEMP%\clip-picker\<stamp>\:
     NN-sheet.jpg  4x2 contact sheet across the whole clip (480 px tiles)
     NN-kill.jpg   full frame (1280 px) just after the detected kill
@@ -25,7 +25,7 @@
 .PARAMETER Game
   Only clips whose folder or filename contains this text, e.g. Fortnite.
 .PARAMETER Recorder
-  All (default), NVIDIA, AMD, Xbox or Medal.
+  All (default), NVIDIA, AMD, Xbox, Medal, OBS or macOS (screen recordings).
 .PARAMETER Path
   A clip file or a folder of clips to review instead of the recorder folders.
 .PARAMETER StreakGap
@@ -47,7 +47,7 @@ param(
     [string]$Since = '',
     [string]$Until = '',
     [string]$Game = '',
-    [ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal')][string]$Recorder = 'All',
+    [ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal', 'OBS', 'macOS')][string]$Recorder = 'All',
     [string]$Path = '',
     [int]$StreakGap = 45,
     [int]$Max = 40,
@@ -65,9 +65,9 @@ $searched = @()
 $found = @()   # objects: File, Recorder, Role
 
 function Get-ClipFiles {
-    param([string]$Root)
+    param([string]$Root, [bool]$Recurse = $true)
     if (-not $Root -or -not (Test-Path -LiteralPath $Root)) { return @() }
-    return @(Get-ChildItem -LiteralPath $Root -Recurse -File -ErrorAction SilentlyContinue |
+    return @(Get-ChildItem -LiteralPath $Root -Recurse:$Recurse -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -match '^\.(mp4|mkv|mov)$' })
 }
 
@@ -88,7 +88,7 @@ if ($Path) {
         if ($s.Recorder -eq 'NVIDIA' -and $s.Role -eq 'Saved' -and -not $IncludeSaved) { continue }
         $searched += ('{0} {1}: {2}{3}' -f $s.Recorder, $s.Role, $s.Path, $(if ($s.Exists) { '' } else { ' (missing)' }))
         if (-not $s.Exists) { continue }
-        foreach ($f in @(Get-ClipFiles $s.Path)) {
+        foreach ($f in @(Get-ClipFiles $s.Path $s.Recurse)) {
             $found += [pscustomobject]@{ File = $f; Recorder = $s.Recorder; Role = $s.Role }
         }
     }
@@ -148,7 +148,7 @@ foreach ($x in $found) {
 $clips = @($clips | Sort-Object Time -Descending | Select-Object -First $Max | Sort-Object Time)
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$framesDir = Join-Path (Join-Path $env:TEMP 'clip-picker') $stamp
+$framesDir = Join-Path (Join-Path (Get-TempDir) 'clip-picker') $stamp
 New-Item -ItemType Directory -Path $framesDir -Force | Out-Null
 
 $rows = @()

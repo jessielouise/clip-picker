@@ -62,7 +62,7 @@ $ErrorActionPreference = 'Stop'
 $sources = @(Get-ClipSources -Recorder All)
 $tempRoots = @($sources | Where-Object { $_.Role -eq 'Temp' -and $_.Exists })
 if ($tempRoots.Count -eq 0) {
-    Write-Output 'NO_TEMP_FOLDER: no recorder temp folder found (NVIDIA Highlights is the only one this script cleans).'
+    Write-Output 'NO_TEMP_FOLDER: no recorder temp folder found. Only NVIDIA app Highlights (Windows) keeps clips in Temp; other recorders save straight to a normal folder, which this script never cleans.'
     exit 0
 }
 
@@ -80,7 +80,8 @@ foreach ($o in @($Only)) {
         $full = [IO.Path]::GetFullPath($q)
         $inTemp = $false
         foreach ($root in $tempRoots) {
-            if ($full.StartsWith(([IO.Path]::GetFullPath($root.Path).TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase)) { $inTemp = $true }
+            $rp = [IO.Path]::GetFullPath($root.Path).TrimEnd([char[]]@('\', '/')) + [string][IO.Path]::DirectorySeparatorChar
+            if ($full.StartsWith($rp, [StringComparison]::OrdinalIgnoreCase)) { $inTemp = $true }
         }
         if ($inTemp) { $onlyFull += $full } else { Write-Output ('REFUSED (not in a Temp folder): ' + $q) }
     }
@@ -142,12 +143,13 @@ if (-not $Delete) {
     exit 0
 }
 
-if (-not $Permanent) { Add-Type -AssemblyName Microsoft.VisualBasic }
+if (-not $Permanent -and $script:OnWindows) { Add-Type -AssemblyName Microsoft.VisualBasic }
 $done = 0
 $freed = 0.0
 foreach ($x in $toRemove) {
     # Safety: only files inside a temp root.
-    $rootFull = [IO.Path]::GetFullPath($x.Root).TrimEnd('\') + '\'
+    $sep = [string][IO.Path]::DirectorySeparatorChar
+    $rootFull = [IO.Path]::GetFullPath($x.Root).TrimEnd([char[]]@('\', '/')) + $sep
     $fileFull = [IO.Path]::GetFullPath($x.File)
     if (-not $fileFull.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
         Write-Output ('SKIPPED (outside temp folder): ' + $x.File)
@@ -159,9 +161,21 @@ foreach ($x in $toRemove) {
         if ($Permanent) {
             Remove-Item -LiteralPath $fileFull -Force
         } else {
-            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($fileFull,
-                [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
-                [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+            if ($script:OnWindows) {
+                [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($fileFull,
+                    [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+                    [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin)
+            } else {
+                # macOS: move to the Trash, keeping both if the name is taken.
+                $trash = Join-Path $HOME '.Trash'
+                $dest = Join-Path $trash ([IO.Path]::GetFileName($fileFull))
+                $k = 2
+                while (Test-Path -LiteralPath $dest) {
+                    $dest = Join-Path $trash ('{0} {1}{2}' -f [IO.Path]::GetFileNameWithoutExtension($fileFull), $k, [IO.Path]::GetExtension($fileFull))
+                    $k++
+                }
+                Move-Item -LiteralPath $fileFull -Destination $dest
+            }
         }
         $done++
         $freed += $x.MB

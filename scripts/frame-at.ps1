@@ -35,7 +35,7 @@ $tools = Get-FFTools
 $info = Get-MediaInfo -FFprobe $tools.ffprobe -Path $Clip
 $dur = [double]$info.Duration
 
-if (-not $OutDir) { $OutDir = Join-Path (Join-Path $env:TEMP 'clip-picker') ('frames-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+if (-not $OutDir) { $OutDir = Join-Path (Join-Path (Get-TempDir) 'clip-picker') ('frames-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
 
 foreach ($tok in $At.Split(',')) {

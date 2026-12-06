@@ -1,16 +1,17 @@
 # clip-picker
 
 A [Claude Code](https://claude.com/claude-code) skill that finds your best game clips on
-Windows, works out the exact moment of each kill, and turns them into tight videos: reels
+Windows and macOS, works out the exact moment of each kill, and turns them into tight videos: reels
 and session recaps with slow-mo, transitions, captions and your own music, vertical 9:16
 copies for TikTok / YouTube Shorts, and thumbnails. It remembers what it has already
 reviewed, keeps a personal-bests board, and can auto-save new clips before Windows cleans
 them up. Built around Fortnite, with ranking guides for Valorant, CS2, Apex, Call of Duty,
 Overwatch 2, Marvel Rivals and more.
 
-Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar** and **Medal**.
+Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar**, **Medal** and **OBS**
+on Windows, and with **OBS** and **macOS screen recordings** on a Mac.
 
-## Requirements
+## Requirements (Windows)
 
 - Windows 10 or 11 with Windows PowerShell 5.1 (built in).
 - [Claude Code](https://claude.com/claude-code).
@@ -28,12 +29,43 @@ Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar** and **Me
   - **AMD Software (ReLive)** instant replay, **Xbox Game Bar** (Win+Alt+G) or **Medal**.
     These clip what you save; kill moments are found from the sound.
 
+## Requirements (Mac)
+
+- macOS with [Homebrew](https://brew.sh).
+- [Claude Code](https://claude.com/claude-code).
+- PowerShell 7 and ffmpeg (the scripts are shared with Windows and run in PowerShell 7):
+
+  ```bash
+  brew install --cask powershell
+  brew install ffmpeg
+  ```
+
+- A clip recorder:
+  - **OBS Studio** with the replay buffer: Settings → Output → Replay Buffer (on, about 30 s),
+    Settings → Hotkeys → "Save Replay", then "Start Replay Buffer" while you play. Press the
+    hotkey after a good kill and the last 30 s land in your Movies folder.
+  - Or **Cmd+Shift+5** screen recording (saved to the Desktop unless you picked another folder).
+
+  This also covers games you play through cloud gaming in a browser or app.
+
+On a Mac, saved clips and reels go to `Movies/Clips/<Game>`, and history to
+`~/Library/Application Support/clip-picker`. Hardware encoding uses Apple's VideoToolbox on
+Apple-silicon Macs. Auto-save and Temp cleanup are Windows-only (they're for NVIDIA
+Highlights), so they don't apply.
+
 ## Install
 
-**Quickest:** extract `clip-picker.zip` into `%USERPROFILE%\.claude\skills\` (the zip already
+**Mac:** from a clone of this repository (or the unzipped `clip-picker.zip`):
+
+```bash
+mkdir -p ~/.claude/skills/clip-picker
+cp -R SKILL.md player.md scripts tests ~/.claude/skills/clip-picker/
+```
+
+**Windows, quickest:** extract `clip-picker.zip` into `%USERPROFILE%\.claude\skills\` (the zip already
 contains a `clip-picker` folder).
 
-Or from a clone of this repository, in PowerShell:
+Or on Windows from a clone of this repository, in PowerShell:
 
 ```powershell
 $dest = "$env:USERPROFILE\.claude\skills\clip-picker"
@@ -67,16 +99,24 @@ After installing, run the test kit once:
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\clip-picker\tests\run-tests.ps1"
 ```
 
+On a Mac:
+
+```bash
+pwsh -NoProfile -File ~/.claude/skills/clip-picker/tests/run-tests.ps1
+```
+
 It makes small fake clips (a test pattern with a loud "kill" at a known second) in a
 throwaway folder and runs every script against them: kill detection, frames, streaks,
 saving, reels with slow-mo, captions, music and vertical copies, the size target, history,
 the bests board, auto-save and cleanup. Your real clips, Videos folder, history and Recycle
-Bin are never touched. It prints PASS / FAIL / WARN for about 75 checks and saves a full
-report to `%TEMP%\clip-picker-test-report.txt`; send that file along when reporting a problem.
-A WARN for "libx264, not NVENC" is normal without an NVIDIA card.
+Bin / Trash are never touched. It prints PASS / FAIL / WARN for about 80 checks and saves a
+full report as `clip-picker-test-report.txt` in your temp folder (it prints the path); send that
+file along when reporting a problem. A WARN for "libx264, not a hardware encoder" is normal
+without an NVIDIA card or on an Intel Mac.
 
 Options: `-Keep` keeps the test folder to look at the videos, `-Shell pwsh` runs the scripts in
-PowerShell 7, `-IncludeScheduledTask` also adds and removes the auto-save scheduled task.
+PowerShell 7 on Windows, `-IncludeScheduledTask` also adds and removes the auto-save scheduled
+task (Windows).
 
 Or just tell Claude "test clip picker".
 
@@ -139,11 +179,15 @@ feed line, and corrects the time if needed. Reels are cut a few seconds before e
 - Only NVIDIA clip names say kill or death. AMD, Xbox and Medal clips are treated as
   "a clip with a kill in it"; long manual recordings work but the kill detection only looks
   at the second half.
-- The AMD, Xbox and Medal folders are the usual defaults. If you moved them, put the folder
+- The AMD, Xbox, Medal, OBS and macOS screen-recording folders are the usual defaults. If you moved them, put the folder
   in `player.md`.
 - The rubric is most detailed for Fortnite's default HUD; other games use shorter guides.
 - Clip cleanup only touches Temp (NVIDIA Highlights), never saved folders, and always asks first.
 - Auto-save is NVIDIA-only (the other recorders already save to a normal folder) and is only
   set up when you ask. The scheduled task may flash a console window briefly when it runs.
 - Music: use tracks you have the rights to; TikTok, YouTube and Instagram may mute or block
-  copyrighted songs. Captions need a font from `C:\Windows\Fonts` (Impact or Arial Bold).
+  copyrighted songs. Captions need Impact or Arial Bold (in `C:\Windows\Fonts` on Windows,
+  `/System/Library/Fonts/Supplemental` or `/Library/Fonts` on a Mac).
+- Mac support has not yet been run on a real Mac. Run the test kit first and send the report
+  if anything fails. Auto-save and Temp cleanup don't apply on a Mac; hardware encoding needs
+  an Apple-silicon Mac (Intel Macs fall back to libx264, which is slower but works).

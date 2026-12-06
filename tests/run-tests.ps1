@@ -6,8 +6,8 @@
   1. Parses every script with the PowerShell parser (catches syntax errors).
   2. Makes small fake game clips with ffmpeg (test pattern video, background noise, a loud
      "shot" at a known second) inside a throwaway sandbox folder, named like NVIDIA app
-     Highlights: two kills 25 s apart (a streak), a death, an old saved kill, and an
-     Xbox Game Bar style capture.
+     Highlights: two kills 25 s apart (a streak), a death, an old saved kill, plus an
+     Xbox Game Bar capture, an OBS replay and a macOS screen recording.
   3. Runs every script against the sandbox and checks the results: kill detection, frames,
      streaks, history, saving, reels (slow-mo, transitions, captions, music, vertical,
      thumbnail, size target), the bests board, auto-save and cleanup.
@@ -15,12 +15,13 @@
   The scripts are pointed at the sandbox with the CLIPPICKER_SANDBOX environment variable, so
   the NVIDIA registry, the real Videos folder, the real history and the Recycle Bin are never
   used. The scheduled task is only tested with -IncludeScheduledTask (it is added and removed
-  again). Needs ffmpeg.
+  again, Windows only). Needs ffmpeg. Works on Windows and on macOS (with PowerShell 7).
 
   Prints PASS / FAIL / WARN per check and a summary; exits 1 if anything failed.
 
 .PARAMETER Shell
-  Run the scripts with "powershell" (Windows PowerShell 5.1, default) or "pwsh" (7+).
+  Run the scripts with "powershell" (Windows PowerShell 5.1) or "pwsh" (PowerShell 7).
+  Default: powershell on Windows, pwsh on macOS.
 .PARAMETER Keep
   Keep the sandbox folder afterwards (its path is printed) to look at the outputs.
 .PARAMETER IncludeScheduledTask
@@ -28,9 +29,11 @@
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\clip-picker\tests\run-tests.ps1"
+.EXAMPLE
+  pwsh -NoProfile -File ~/.claude/skills/clip-picker/tests/run-tests.ps1
 #>
 param(
-    [ValidateSet('powershell', 'pwsh')][string]$Shell = 'powershell',
+    [ValidateSet('', 'powershell', 'pwsh')][string]$Shell = '',
     [switch]$Keep,
     [switch]$IncludeScheduledTask
 )
@@ -66,7 +69,9 @@ function Invoke-Script {
     # Runs a clip-picker script in a separate PowerShell, like Claude does. Returns its lines.
     param([string]$Name, [string[]]$Arguments = @())
     $path = Join-Path $scripts $Name
-    $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $path) + $Arguments
+    $all = @('-NoProfile')
+    if ($script:OnWindows) { $all += @('-ExecutionPolicy', 'Bypass') }
+    $all += @('-File', $path) + $Arguments
     $out = & $script:shellExe @all 2>&1 | ForEach-Object { [string]$_ }
     $code = $LASTEXITCODE
     $script:log.Add('---- ' + $Name + ' ' + ($Arguments -join ' ') + ' (exit ' + $code + ')')
@@ -103,6 +108,7 @@ function Test-ErrorFree([string]$Name, $Result) {
 }
 
 # ---- 0. shell and ffmpeg --------------------------------------------------------
+if (-not $Shell) { if ($script:OnWindows) { $Shell = 'powershell' } else { $Shell = 'pwsh' } }
 $cmd = Get-Command $Shell -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $cmd) {
     Write-Host ($Shell + ' not found.') -ForegroundColor Red
@@ -113,7 +119,7 @@ Write-Host ('clip-picker tests, scripts run with ' + $script:shellExe) -Foregrou
 
 $ffmpeg = Find-FFTool -Name ffmpeg
 $ffprobe = Find-FFTool -Name ffprobe
-Test-That 'ffmpeg found' ([bool]$ffmpeg) 'install with: winget install --id Gyan.FFmpeg -e'
+Test-That 'ffmpeg found' ([bool]$ffmpeg) ('install with: ' + (Get-InstallHint))
 Test-That 'ffprobe found' ([bool]$ffprobe)
 
 # ---- 1. parse every script ----------------------------------------------------------
@@ -134,16 +140,19 @@ if (-not $ffmpeg -or -not $ffprobe) {
 
 # ---- 2. sandbox and fake clips ------------------------------------------------------
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) ('clip-picker-test-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-$hl = Join-Path $sandbox 'Temp\Highlights\Fortnite'
-$saveDir = Join-Path $sandbox 'Videos\NVIDIA\Fortnite'
-$captures = Join-Path $sandbox 'Videos\Captures'
+$hl = Join-Parts $sandbox @('Temp', 'Highlights', 'Fortnite')
+$saveDir = Join-Parts $sandbox @('Videos', 'NVIDIA', 'Fortnite')
+$captures = Join-Parts $sandbox @('Videos', 'Captures')
+$videosDir = Join-Path $sandbox 'Videos'
+$desktop = Join-Path $sandbox 'Desktop'
 $tmp = Join-Path $sandbox 'tmp'
-foreach ($d in @($hl, $saveDir, $captures, $tmp)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+foreach ($d in @($hl, $saveDir, $captures, $desktop, $tmp)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 
-$oldEnv = @{ S = $env:CLIPPICKER_SANDBOX; T = $env:TEMP; M = $env:TMP }
+$oldEnv = @{ S = $env:CLIPPICKER_SANDBOX; T = $env:TEMP; M = $env:TMP; D = $env:TMPDIR }
 $env:CLIPPICKER_SANDBOX = $sandbox
 $env:TEMP = $tmp
 $env:TMP = $tmp
+$env:TMPDIR = $tmp
 Write-Host ('sandbox: ' + $sandbox) -ForegroundColor Cyan
 
 function New-FakeClip {
@@ -177,6 +186,8 @@ $clipB = Join-Path $hl (Get-NvName $tB 'Elimination')
 $clipC = Join-Path $hl (Get-NvName $tC 'Eliminated')
 $clipD = Join-Path $hl (Get-NvName $tD 'Elimination')
 $clipX = Join-Path $captures ('Fortnite ' + $t0.AddHours(-2).ToString('yyyy-MM-dd HH-mm-ss', $inv) + '.mp4')
+$clipO = Join-Path $videosDir ('Replay ' + $t0.AddHours(-3).ToString('yyyy-MM-dd HH-mm-ss', $inv) + '.mp4')
+$clipM = Join-Path $desktop ('Screen Recording ' + $t0.AddHours(-4).ToString('yyyy-MM-dd', $inv) + ' at ' + $t0.AddHours(-4).ToString('HH.mm.ss', $inv) + '.mov')
 
 Write-Host 'making fake clips...' -ForegroundColor Cyan
 New-FakeClip -Path $clipA -Kill 17.0 -Shot 9.0 -End $tA
@@ -184,11 +195,13 @@ New-FakeClip -Path $clipB -Kill 16.0 -End $tB
 New-FakeClip -Path $clipC -Kill 15.0 -End $tC
 New-FakeClip -Path $clipD -Kill 16.5 -End $tD
 New-FakeClip -Path $clipX -Kill 14.0 -End $t0.AddHours(-2)
+New-FakeClip -Path $clipO -Kill 15.0 -End $t0.AddHours(-3)
+New-FakeClip -Path $clipM -Kill 13.0 -End $t0.AddHours(-4)
 Copy-Item -LiteralPath $clipD -Destination $saveDir   # D already has a saved copy
 $musicFile = Join-Path $sandbox 'music.m4a'
 $null = & $ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'sine=f=330:d=6' $musicFile 2>&1
-$made = @($clipA, $clipB, $clipC, $clipD, $clipX, $musicFile | Where-Object { Test-Path -LiteralPath $_ })
-Test-That 'fake clips created' ($made.Count -eq 6) ('made ' + $made.Count + ' of 6')
+$made = @($clipA, $clipB, $clipC, $clipD, $clipX, $clipO, $clipM, $musicFile | Where-Object { Test-Path -LiteralPath $_ })
+Test-That 'fake clips created' ($made.Count -eq 8) ('made ' + $made.Count + ' of 8')
 
 try {
     # ---- 3. check-setup ------------------------------------------------------------
@@ -197,6 +210,8 @@ try {
     Test-That 'check-setup finds ffmpeg' ($r.Text -match 'FFMPEG: .+ffmpeg')
     Test-That 'check-setup sees the Highlights folder' ($r.Text -match 'SOURCE: NVIDIA Temp: .+\(exists, 4 clip')
     Test-That 'check-setup sees the Xbox Captures folder' ($r.Text -match 'SOURCE: Xbox Saved: .+\(exists, 1 clip')
+    Test-That 'check-setup sees the OBS folder (top level only)' ($r.Text -match 'SOURCE: OBS Saved: .+\(exists, 1 clip')
+    Test-That 'check-setup sees macOS screen recordings' ($r.Text -match 'SOURCE: macOS Saved: .+\(exists, 1 clip')
     Test-That 'check-setup reports player.md' ($r.Text -match 'PLAYER_MD: ')
 
     # ---- 4. grab-frames ------------------------------------------------------------
@@ -237,6 +252,18 @@ try {
     $blocksX = @(Get-Blocks $r)
     Test-That 'grab-frames finds the Xbox Game Bar clip' ($blocksX.Count -eq 1 -and $blocksX[0].Game -eq 'Fortnite') ('got ' + $blocksX.Count)
 
+    $r = Invoke-Script 'grab-frames.ps1' @('-Hours', '6', '-Recorder', 'OBS', '-NoKillDetect')
+    $blocksO = @(Get-Blocks $r)
+    Test-That 'grab-frames finds the OBS replay (named "Clips")' ($blocksO.Count -eq 1 -and $blocksO[0].Game -eq 'Clips') ('got ' + $blocksO.Count + ' ' + $(if ($blocksO.Count) { $blocksO[0].Game }))
+
+    $r = Invoke-Script 'grab-frames.ps1' @('-Hours', '6', '-Recorder', 'macOS')
+    $blocksM = @(Get-Blocks $r)
+    Test-That 'grab-frames finds the macOS screen recording (.mov)' ($blocksM.Count -eq 1 -and $blocksM[0].Game -eq 'Clips') ('got ' + $blocksM.Count)
+    if ($blocksM.Count -eq 1) {
+        $km = ConvertTo-Num $blocksM[0].Kill
+        Test-That 'kill detected at ~13.0 s in the .mov' ($null -ne $km -and [math]::Abs($km - 13.0) -le 0.3) ('Kill=' + $blocksM[0].Kill)
+    }
+
     $r = Invoke-Script 'grab-frames.ps1' @('-Hours', '0.01', '-Recorder', 'NVIDIA')
     Test-That 'grab-frames prints NO_CLIPS for an empty window' ($r.Text -match 'NO_CLIPS')
 
@@ -274,7 +301,8 @@ try {
     }
     $enc = Get-Value $r 'ENCODER: '
     if ($enc -eq 'h264_nvenc') { Write-Result 'PASS' 'NVENC (NVIDIA hardware) encoder used' }
-    elseif ($enc) { Write-Result 'WARN' 'encoded with libx264, not NVENC' 'normal without an NVIDIA GPU; on NVIDIA, update the driver' }
+    elseif ($enc -eq 'h264_videotoolbox') { Write-Result 'PASS' 'VideoToolbox (Apple hardware) encoder used' }
+    elseif ($enc) { Write-Result 'WARN' 'encoded with libx264, not a hardware encoder' 'normal without an NVIDIA GPU or on an Intel Mac; on NVIDIA, update the driver' }
     $thumb = Get-Value $r 'THUMB: '
     Test-That 'thumbnail written' ($thumb -and (Test-Path -LiteralPath $thumb))
     $vert = Get-Value $r 'VERTICAL: '
@@ -284,7 +312,7 @@ try {
         $vi = Get-MediaInfo -FFprobe $ffprobe -Path $vert
         Test-That 'vertical copy is 1080x1920' ($vi.Width -eq 1080 -and $vi.Height -eq 1920) ('' + $vi.Width + 'x' + $vi.Height)
     }
-    if ($r.Text -match 'CAPTIONS_SKIPPED') { Write-Result 'WARN' 'captions skipped' 'no Impact / Arial Bold font found in Windows\Fonts' }
+    if ($r.Text -match 'CAPTIONS_SKIPPED') { Write-Result 'WARN' 'captions skipped' 'no Impact / Arial Bold system font found' }
     else { Write-Result 'PASS' 'captions drawn (no font problem reported)' }
     Test-That 'reel cut table shows the fade' ($r.Text -match '\bfade\b')
 
@@ -361,7 +389,7 @@ try {
     Test-That 'clean-temp rejects a backwards range' ($r.Text -match 'BAD_RANGE')
 
     # ---- 11. scheduled task (optional) ----------------------------------------------------
-    if ($IncludeScheduledTask) {
+    if ($IncludeScheduledTask -and $script:OnWindows) {
         $r = Invoke-Script 'install-autosave.ps1' @('-Every', '60')
         Test-That 'scheduled task installed' ($r.Text -match 'AUTOSAVE_TASK: installed') $r.Text
         $r = Invoke-Script 'install-autosave.ps1' @('-Status')
@@ -369,12 +397,13 @@ try {
         $r = Invoke-Script 'install-autosave.ps1' @('-Remove')
         Test-That 'scheduled task removed' ($r.Text -match 'AUTOSAVE_TASK: removed') $r.Text
     } else {
-        Write-Host 'skip  scheduled task (add -IncludeScheduledTask to test it)' -ForegroundColor DarkGray
+        Write-Host 'skip  scheduled task (Windows only; add -IncludeScheduledTask to test it)' -ForegroundColor DarkGray
     }
 } finally {
     $env:CLIPPICKER_SANDBOX = $oldEnv.S
     $env:TEMP = $oldEnv.T
     $env:TMP = $oldEnv.M
+    $env:TMPDIR = $oldEnv.D
 }
 
 # ---- summary -------------------------------------------------------------------------

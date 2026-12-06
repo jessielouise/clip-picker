@@ -1,6 +1,6 @@
 ---
 name: clip-picker
-description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a recap of their best kills from a session or night, captions or music on a reel, a clip for Discord, TikTok or YouTube, slow-mo or a thumbnail, asks for new clips since last time or their personal bests, wants clips auto-saved, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker" or "test clip picker".
+description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal, OBS) and macOS (OBS, screen recordings), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a recap of their best kills from a session or night, captions or music on a reel, a clip for Discord, TikTok or YouTube, slow-mo or a thumbnail, asks for new clips since last time or their personal bests, wants clips auto-saved, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker" or "test clip picker".
 ---
 
 # Clip picker
@@ -9,7 +9,8 @@ Game recorders save short clips of kills. This skill finds them, works out exact
 kill happens in each one, looks at stills around that moment, picks the best, saves it
 safely, and can cut a tight reel or a vertical short.
 
-Supported recorders (`check-setup.ps1` shows which exist on this PC):
+Works on **Windows** and **macOS**. Supported recorders (`check-setup.ps1` shows which exist on
+this computer):
 
 | Recorder | Where clips are | Notes |
 |---|---|---|
@@ -17,7 +18,13 @@ Supported recorders (`check-setup.ps1` shows which exist on this PC):
 | AMD ReLive (AMD Software) | `Videos\Radeon ReLive` (or the folder set in AMD Software) | Instant replays the player saved. |
 | Xbox Game Bar | `Videos\Captures` (Win+Alt+G saves the last 30 s) | Any GPU. |
 | Medal | `Videos\Medal` or `C:\Medal` | Any GPU. |
+| OBS Studio (Windows and Mac) | `Videos` (Windows) / `Movies` (Mac), top level | Recordings and replay-buffer clips ("Save Replay" hotkey), e.g. `Replay 2026-12-05 22-57-27.mkv`. |
+| macOS screen recording | Desktop, or the folder chosen in Cmd+Shift+5 → Options | `Screen Recording 2026-12-05 at 22.57.27.mov`. |
 
+On a Mac there is no NVIDIA app, AMD ReLive, Game Bar or Medal: games are usually recorded with
+OBS's replay buffer or Cmd+Shift+5, including games streamed through cloud gaming. Clip names
+from OBS and macOS carry no game name; they are filed as "Clips" unless the player says which
+game (pass `-Game` to `save-clip.ps1` / `make-reel.ps1`).
 Only NVIDIA names say kill vs death; other recorders' clips are "Clip" and the kill moment
 comes from the sound. If the player's clips are elsewhere, use the folders in `player.md` or
 ask, then pass `-Path <folder>`.
@@ -32,9 +39,21 @@ shell on Windows):
 powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\scripts\grab-frames.ps1" -Hours 24
 ```
 
-From PowerShell, use `"$env:USERPROFILE\.claude\skills\clip-picker\scripts\..."` instead. Pass
-clip paths as separate quoted arguments. If a script prints `FFMPEG_MISSING`, offer to run
-`winget install --id Gyan.FFmpeg -e`, then run it again (no shell restart needed).
+From PowerShell, use `"$env:USERPROFILE\.claude\skills\clip-picker\scripts\..."` instead.
+
+**On macOS** the same scripts run with PowerShell 7 (`pwsh`):
+
+```bash
+pwsh -NoProfile -File "$HOME/.claude/skills/clip-picker/scripts/grab-frames.ps1" -Hours 24
+```
+
+Everywhere below, read `powershell -NoProfile -ExecutionPolicy Bypass -File "...\scripts\X.ps1"` as
+`pwsh -NoProfile -File "$HOME/.claude/skills/clip-picker/scripts/X.ps1"` on a Mac. If `pwsh` is
+missing, offer `brew install --cask powershell` (needs Homebrew, https://brew.sh).
+
+Pass clip paths as separate quoted arguments. If a script prints `FFMPEG_MISSING`, offer to run
+`winget install --id Gyan.FFmpeg -e` (Windows) or `brew install ffmpeg` (Mac), then run it again
+(no shell restart needed).
 
 | Script | Does |
 |---|---|
@@ -75,6 +94,10 @@ If ffmpeg is missing, offer to install it before anything else. If no recorder f
 has clips, explain how to turn on their recorder: NVIDIA app → Settings → Highlights
 (enable it for the game, including eliminations); AMD Software → Record & Stream → Instant
 Replay; Xbox Game Bar → Win+G → Capture settings; Medal → clip hotkey / auto-clip settings.
+On a Mac (or on Windows with OBS): OBS Studio → Settings → Output → Replay Buffer (turn it
+on, about 30 s), then Settings → Hotkeys → "Save Replay", and start the replay buffer while
+playing; clips land in Movies (Mac) / Videos (Windows). Or Cmd+Shift+5 → Record. On a Mac,
+skip the auto-save and Temp-cleanup questions: they are for NVIDIA Highlights only.
 Don't ask setup questions again once `player.md` is filled; just use it.
 
 ## Workflow: pick the best clip
@@ -156,7 +179,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills
 - **Size:** `-TargetMB 10` / `50` / `500` for Discord Free / Nitro Basic / Nitro; it sets the
   bitrate and lowers resolution if needed (also for the vertical copy).
 - It prints a cut table, then `REEL`, `DURATION`, `SIZE_MB`, `ENCODER`, `THUMB`, `VERTICAL`.
-  Pass these on. NVENC is used on NVIDIA cards, libx264 elsewhere (slower, same quality).
+  Pass these on. NVENC is used on NVIDIA cards, VideoToolbox on Apple-silicon Macs, libx264
+  elsewhere (slower, same quality). Saves and reels go to the NVIDIA save folder on Windows
+  (or `Videos\Clips`), and to `Movies/Clips/<Game>` on a Mac.
 
 - **Captions:** `-Captions "|DOUBLE KILL|+10,000 XP"` puts big text at the top centre from
   just before each kill for ~2.5 s, one slot per clip in play order separated by `|` (empty
@@ -208,7 +233,8 @@ rated, saved, reels, deletions).
 
 ## Auto-save
 
-NVIDIA Highlights clips sit in Temp until saved. `autosave.ps1` copies new ones (last 72 h,
+Windows with the NVIDIA app only (other recorders, and every Mac recorder, already save to a
+normal folder). NVIDIA Highlights clips sit in Temp until saved. `autosave.ps1` copies new ones (last 72 h,
 kills only unless `-All`) to `<save folder>\<Game>\` if they have no saved copy yet, checks
 each copy, and never deletes. Two ways to run it automatically; set up either **only when
 the player asks** (or says yes when you offer it during setup):
@@ -246,8 +272,9 @@ To run it once by hand: `autosave.ps1`. Its log is `%LOCALAPPDATA%\clip-picker\a
 
 ## Clearing Temp clips
 
-NVIDIA Highlights clips sit in Temp and pile up (~150 MB each). `clean-temp.ps1` only ever
-touches Temp folders, and is a dry run unless given `-Delete`. Pick what to select from
+NVIDIA Highlights clips (Windows) sit in Temp and pile up (~150 MB each). On a Mac there is no
+Temp recorder, so this doesn't apply; deleting other clips is up to the player in Finder.
+`clean-temp.ps1` only ever touches Temp folders, and is a dry run unless given `-Delete`. Pick what to select from
 what the player said:
 
 | Player says | Run |
@@ -369,14 +396,19 @@ fails in a way you can't explain, run the test kit:
 powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\tests\run-tests.ps1"
 ```
 
+On a Mac: `pwsh -NoProfile -File "$HOME/.claude/skills/clip-picker/tests/run-tests.ps1"`.
+
 It works in a throwaway sandbox (fake clips; the real clips, history and Recycle Bin are
 never touched) and prints PASS / FAIL / WARN lines and `RESULT: n passed, n failed, n warnings`.
 Summarise it: all good, or which checks failed and what that breaks. The full output of every
 script is in the `REPORT:` file; read it to diagnose a failure. "libx264, not NVENC" is a normal
-warning without an NVIDIA card. Add `-IncludeScheduledTask` only if the player wants the
+warning without an NVIDIA card or on an Intel Mac. Add `-IncludeScheduledTask` only if the player wants the
 scheduled task tested (it is added and removed again).
 
-## PowerShell 5.1 notes (for any ad-hoc commands)
+## PowerShell notes (for any ad-hoc commands)
+
+The scripts must run on Windows PowerShell 5.1 and on PowerShell 7 on macOS: build paths with
+`Join-Path` (one name per call), never hard-coded `\` or `/`.
 
 No `&&`, `||`, `??` or ternary operators; use `if` blocks and `;`. Build dates with
 `[datetime]::new(y, m, d, h, mi, s)`. Format numbers for ffmpeg with the invariant culture.

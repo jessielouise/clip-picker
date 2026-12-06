@@ -11,7 +11,7 @@
   real time, so the footage plays on continuously with no repeats (a hard cut, no transition).
 
   Everything is re-encoded in one ffmpeg pass for exact cuts: h264_nvenc (-preset p5 -cq 19)
-  first, then libx264 (-crf 18 -preset veryfast). Audio is AAC; if any clip lacks audio the
+  first on Windows (h264_videotoolbox on macOS), then libx264 (-crf 18 -preset veryfast). Audio is AAC; if any clip lacks audio the
   result is silent. Size, frame rate and SAR follow the first clip.
 
   Default output: <save folder>\<Game>\<Game> <date> - <N>-kill reel <time>.mp4
@@ -68,7 +68,7 @@
   Leave a slot empty for no caption. Shown big at the top centre from just before each kill
   for about 2.5 s, sized to stay inside the vertical crop. Keep each under ~25 characters.
 .PARAMETER CaptionFont
-  A .ttf/.otf font file for captions (default: Impact, else Arial Bold, from Windows\Fonts).
+  A .ttf/.otf font file for captions (default: Impact, else Arial Bold, from the system fonts).
 .PARAMETER Music
   An audio file (mp3, m4a, wav...) mixed under the game sound, looped if short, faded in
   and out. Use the player's own music; the player is responsible for having the rights.
@@ -401,7 +401,7 @@ for ($i = 1; $i -lt $count; $i++) {
 # ---- captions -------------------------------------------------------------------
 # ffmpeg runs from a scratch folder holding a copy of the font and one text file per
 # caption, so no Windows path or text ever needs filter escaping.
-$work = Join-Path (Join-Path $env:TEMP 'clip-picker') ('reel-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$work = Join-Path (Join-Path (Get-TempDir) 'clip-picker') ('reel-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $capList = @()
 if ($Captions) { $capList = @($Captions.Split('|')) }
@@ -409,9 +409,19 @@ $draws = @()
 if ($capList.Count -gt 0) {
     $font = $CaptionFont
     if (-not $font) {
-        $winFonts = Join-Path $env:WINDIR 'Fonts'
-        foreach ($cand in @('impact.ttf', 'arialbd.ttf', 'segoeuib.ttf', 'arial.ttf')) {
-            $fp = Join-Path $winFonts $cand
+        $cands = @()
+        if ($env:WINDIR) {
+            $winFonts = Join-Path $env:WINDIR 'Fonts'
+            foreach ($f in @('impact.ttf', 'arialbd.ttf', 'segoeuib.ttf', 'arial.ttf')) { $cands += (Join-Path $winFonts $f) }
+        }
+        if ($script:OnMac) {
+            foreach ($f in @('Impact.ttf', 'Arial Bold.ttf', 'Arial Black.ttf', 'Arial.ttf')) {
+                $cands += (Join-Parts '/System/Library/Fonts' @('Supplemental', $f))
+                $cands += (Join-Path '/Library/Fonts' $f)
+            }
+            $cands += '/System/Library/Fonts/Helvetica.ttc'
+        }
+        foreach ($fp in $cands) {
             if (Test-Path -LiteralPath $fp) { $font = $fp; break }
         }
     }

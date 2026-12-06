@@ -21,6 +21,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows)) {
+    Write-Output 'AUTOSAVE_TASK: Windows only. Auto-save copies NVIDIA app Highlights out of Temp, which only exists on Windows.'
+    exit 0
+}
 $taskName = 'clip-picker autosave'
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 

@@ -1,6 +1,8 @@
 # common.ps1 - shared helpers for the clip-picker skill.
 # Dot-source it from the other scripts:  . (Join-Path $PSScriptRoot 'common.ps1')
-# Written for Windows PowerShell 5.1: no &&, ??, ternaries or pipeline chain operators.
+# Runs on Windows PowerShell 5.1 and on PowerShell 7 (Windows and macOS):
+# no &&, ??, ternaries or pipeline chain operators; build paths with Join-Path, one folder
+# name per call, so they work with both \ and /.
 
 $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 
@@ -8,6 +10,33 @@ $script:Inv = [Globalization.CultureInfo]::InvariantCulture
 # scripts use (Highlights, save folder, Videos, history) lives under it, and the registry and
 # fixed paths like C:\Medal are ignored, so tests never touch the player's real clips.
 $script:Sandbox = $env:CLIPPICKER_SANDBOX
+
+# Platform. $IsWindows / $IsMacOS only exist in PowerShell 6+; 5.1 is always Windows.
+$script:OnMac = [bool]$IsMacOS
+$script:OnWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or [bool]$IsWindows
+
+function Join-Parts {
+    # Join-Path for several folder names at once (Windows PowerShell 5.1 takes only two).
+    param([string]$Base, [string[]]$Parts)
+    $p = $Base
+    foreach ($x in $Parts) { $p = Join-Path $p $x }
+    return $p
+}
+
+function Get-HomeDir {
+    if ($env:USERPROFILE) { return $env:USERPROFILE }
+    return $HOME
+}
+
+function Get-TempDir {
+    # %TEMP% on Windows, $TMPDIR on macOS.
+    return [IO.Path]::GetTempPath().TrimEnd([char[]]@('\', '/'))
+}
+
+function Get-InstallHint {
+    if ($script:OnMac) { return 'brew install ffmpeg' }
+    return 'winget install --id Gyan.FFmpeg -e'
+}
 
 function Format-Num {
     # Culture-proof number formatting for ffmpeg arguments (some locales use a decimal comma).
@@ -24,7 +53,10 @@ function ConvertTo-Num {
 
 function Find-FFTool {
     <#
-      Returns the full path of ffmpeg.exe or ffprobe.exe, or $null.
+      Returns the full path of ffmpeg / ffprobe, or $null.
+      macOS: PATH, then Homebrew (/opt/homebrew/bin, /usr/local/bin) and MacPorts (/opt/local/bin),
+      because shells started by apps often lack the Homebrew folder on PATH.
+      Windows:
       Order: PATH (Get-Command) -> recursive search of the WinGet Packages folder
       -> common install locations (WinGet Links, scoop, chocolatey, C:\ffmpeg\bin, Program Files).
       After `winget install --id Gyan.FFmpeg -e` the tool is often NOT on PATH in the
@@ -34,6 +66,14 @@ function Find-FFTool {
 
     $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cmd) { return $cmd.Path }
+
+    if (-not $script:OnWindows) {
+        foreach ($dir in @('/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin', '/usr/bin')) {
+            $c = Join-Path $dir $Name
+            if (Test-Path -LiteralPath $c) { return $c }
+        }
+        return $null
+    }
 
     $exe = $Name + '.exe'
 
@@ -66,8 +106,8 @@ function Get-FFTools {
     if (-not $ffmpeg -or -not $ffprobe) {
         # Write-Host, not Write-Output: output here would be captured by the caller's assignment.
         Write-Host 'FFMPEG_MISSING'
-        Write-Host 'ffmpeg/ffprobe not found. Install with:  winget install --id Gyan.FFmpeg -e'
-        Write-Host 'Then run this script again (no need to restart the shell; it searches the WinGet folder).'
+        Write-Host ('ffmpeg/ffprobe not found. Install with:  ' + (Get-InstallHint))
+        Write-Host 'Then run this script again (no need to restart the shell; it searches the usual install folders).'
         exit 2
     }
     return @{ ffmpeg = $ffmpeg; ffprobe = $ffprobe }
@@ -93,13 +133,22 @@ function Get-NvidiaFolders {
       TempFolder : NVIDIA's temp folder (TempFilePath)
       Highlights : <TempFilePath>\Highlights - unsaved auto clips, one subfolder per game.
                    These live in TEMP and can be wiped by temp cleanup.
+      Windows only; on macOS the paths point at folders that don't exist.
     #>
     if ($script:Sandbox) {
         return [pscustomobject]@{
-            SaveFolder   = (Join-Path $script:Sandbox 'Videos\NVIDIA')
+            SaveFolder   = (Join-Parts $script:Sandbox @('Videos', 'NVIDIA'))
             TempFolder   = (Join-Path $script:Sandbox 'Temp')
-            Highlights   = (Join-Path $script:Sandbox 'Temp\Highlights')
+            Highlights   = (Join-Parts $script:Sandbox @('Temp', 'Highlights'))
             FromRegistry = $true
+        }
+    }
+    if (-not $script:OnWindows) {
+        return [pscustomobject]@{
+            SaveFolder   = (Join-Path (Get-VideosFolder) 'NVIDIA')
+            TempFolder   = (Get-TempDir)
+            Highlights   = (Join-Path (Get-TempDir) 'Highlights')
+            FromRegistry = $false
         }
     }
     $key = 'HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS'
@@ -116,19 +165,14 @@ function Get-NvidiaFolders {
         }
     }
 
-    if (-not $save) {
-        $videos = [Environment]::GetFolderPath('MyVideos')
-        if (-not $videos -and $env:USERPROFILE) { $videos = Join-Path $env:USERPROFILE 'Videos' }
-        $save = Join-Path $videos 'NVIDIA'
-    }
-    if (-not $temp) { $temp = $env:TEMP }
+    if (-not $save) { $save = Join-Path (Get-VideosFolder) 'NVIDIA' }
+    if (-not $temp) { $temp = Get-TempDir }
 
     $highlights = Join-Path $temp 'Highlights'
     if (-not (Test-Path -LiteralPath $highlights)) {
         # Fallbacks: %TEMP%\Highlights and %LOCALAPPDATA%\Temp\Highlights
-        $alts = @()
-        if ($env:TEMP) { $alts += (Join-Path $env:TEMP 'Highlights') }
-        if ($env:LOCALAPPDATA) { $alts += (Join-Path $env:LOCALAPPDATA 'Temp\Highlights') }
+        $alts = @((Join-Path (Get-TempDir) 'Highlights'))
+        if ($env:LOCALAPPDATA) { $alts += (Join-Parts $env:LOCALAPPDATA @('Temp', 'Highlights')) }
         foreach ($a in $alts) {
             if (Test-Path -LiteralPath $a) { $highlights = $a; break }
         }
@@ -143,33 +187,53 @@ function Get-NvidiaFolders {
 }
 
 function Get-VideosFolder {
+    # Windows: Videos. macOS: Movies.
     if ($script:Sandbox) { return (Join-Path $script:Sandbox 'Videos') }
+    if ($script:OnMac) { return (Join-Path $HOME 'Movies') }
     $v = [Environment]::GetFolderPath('MyVideos')
-    if (-not $v -and $env:USERPROFILE) { $v = Join-Path $env:USERPROFILE 'Videos' }
+    if (-not $v) { $v = Join-Path (Get-HomeDir) 'Videos' }
     return $v
+}
+
+function Get-MacScreenRecordingFolder {
+    # Where Cmd+Shift+5 recordings go: the screenshot "location" setting, else the Desktop.
+    if ($script:Sandbox) { return (Join-Path $script:Sandbox 'Desktop') }
+    try {
+        $loc = (& defaults read com.apple.screencapture location 2>$null | Select-Object -First 1)
+        if ($loc) {
+            $loc = ([string]$loc).Trim()
+            if ($loc.StartsWith('~')) { $loc = $HOME + $loc.Substring(1) }
+            if (Test-Path -LiteralPath $loc -PathType Container) { return $loc }
+        }
+    } catch { }
+    return (Join-Path $HOME 'Desktop')
 }
 
 function Get-ClipSources {
     <#
       Every place a supported recorder might keep clips. One object per folder:
-        Recorder : NVIDIA | AMD | Xbox | Medal
+        Recorder : NVIDIA | AMD | Xbox | Medal | OBS | macOS
         Role     : Temp  (unsaved auto clips that temp cleanup can wipe; only NVIDIA Highlights)
                    Saved (the recorder's normal clip library)
-        Path, Exists
-      NVIDIA paths come from the registry. The AMD, Xbox and Medal paths are the usual
-      defaults; players who moved them can list their folders in player.md and pass -Path.
+        Path, Exists, Recurse (search subfolders? false for general folders like Movies/Desktop)
+      Windows: NVIDIA app (paths from the registry), AMD ReLive, Xbox Game Bar, Medal, OBS.
+      macOS:   OBS (Movies) and macOS screen recordings (Cmd+Shift+5; Desktop by default).
+      The test sandbox has all of them. Paths are the usual defaults; players who moved
+      them can list their folders in player.md and pass -Path.
     #>
-    param([ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal')][string]$Recorder = 'All')
+    param([ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal', 'OBS', 'macOS')][string]$Recorder = 'All')
     $videos = Get-VideosFolder
     $list = @()
+    $win = $script:OnWindows -or $script:Sandbox
+    $mac = $script:OnMac -or $script:Sandbox
 
-    if ($Recorder -eq 'All' -or $Recorder -eq 'NVIDIA') {
+    if ($win -and ($Recorder -eq 'All' -or $Recorder -eq 'NVIDIA')) {
         $nv = Get-NvidiaFolders
-        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Temp'; Path = $nv.Highlights }
-        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Saved'; Path = $nv.SaveFolder }
+        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Temp'; Path = $nv.Highlights; Recurse = $true }
+        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Saved'; Path = $nv.SaveFolder; Recurse = $true }
     }
 
-    if ($Recorder -eq 'All' -or $Recorder -eq 'AMD') {
+    if ($win -and ($Recorder -eq 'All' -or $Recorder -eq 'AMD')) {
         # AMD Software (Adrenalin) ReLive. Any path-like value under its DVR key is tried too.
         $amd = @()
         $key = 'HKCU:\Software\AMD\DVR'
@@ -185,11 +249,11 @@ function Get-ClipSources {
         }
         if ($videos) { $amd += (Join-Path $videos 'Radeon ReLive') }
         foreach ($a in ($amd | Select-Object -Unique)) {
-            $list += [pscustomobject]@{ Recorder = 'AMD'; Role = 'Saved'; Path = $a }
+            $list += [pscustomobject]@{ Recorder = 'AMD'; Role = 'Saved'; Path = $a; Recurse = $true }
         }
     }
 
-    if ($Recorder -eq 'All' -or $Recorder -eq 'Xbox') {
+    if ($win -and ($Recorder -eq 'All' -or $Recorder -eq 'Xbox')) {
         # Xbox Game Bar saves to the "Captures" known folder.
         $cap = $null
         $usf = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
@@ -200,14 +264,23 @@ function Get-ClipSources {
             if ($v) { $cap = [Environment]::ExpandEnvironmentVariables([string]$v) }
         }
         if (-not $cap -and $videos) { $cap = Join-Path $videos 'Captures' }
-        if ($cap) { $list += [pscustomobject]@{ Recorder = 'Xbox'; Role = 'Saved'; Path = $cap } }
+        if ($cap) { $list += [pscustomobject]@{ Recorder = 'Xbox'; Role = 'Saved'; Path = $cap; Recurse = $true } }
     }
 
-    if ($Recorder -eq 'All' -or $Recorder -eq 'Medal') {
+    if ($win -and ($Recorder -eq 'All' -or $Recorder -eq 'Medal')) {
         $med = @()
         if ($videos) { $med += (Join-Path $videos 'Medal') }
         if (-not $script:Sandbox) { $med += 'C:\Medal' }
-        foreach ($m in $med) { $list += [pscustomobject]@{ Recorder = 'Medal'; Role = 'Saved'; Path = $m } }
+        foreach ($m in $med) { $list += [pscustomobject]@{ Recorder = 'Medal'; Role = 'Saved'; Path = $m; Recurse = $true } }
+    }
+
+    if ($Recorder -eq 'All' -or $Recorder -eq 'OBS') {
+        # OBS Studio saves recordings and replay-buffer clips straight into Videos / Movies.
+        if ($videos) { $list += [pscustomobject]@{ Recorder = 'OBS'; Role = 'Saved'; Path = $videos; Recurse = $false } }
+    }
+
+    if ($mac -and ($Recorder -eq 'All' -or $Recorder -eq 'macOS')) {
+        $list += [pscustomobject]@{ Recorder = 'macOS'; Role = 'Saved'; Path = (Get-MacScreenRecordingFolder); Recurse = $false }
     }
 
     foreach ($s in $list) {
@@ -266,17 +339,20 @@ function Get-ClipGame {
     #   NVIDIA: "Fortnite 2026.12.05 - 22.57.27.15.Elimination.DVR.mp4"
     #   Xbox Game Bar: "Fortnite 2026-12-05 22-57-27.mp4"
     #   AMD / others: "Fortnite_replay_2026.12.05-22.57.mp4" and similar
+    #   OBS "Replay 2026-12-05 22-57-27.mkv" and macOS "Screen Recording 2026-12-05 at 22.57.27.mov"
+    #   carry no game name: they become "Clips" unless a folder name says otherwise.
     param([Parameter(Mandatory = $true)]$File)
     if ($File -is [string]) { $File = Get-Item -LiteralPath $File }
     $m = [regex]::Match($File.Name, $script:ClipNameRegex)
     if ($m.Success -and $m.Groups['game'].Value.Trim()) { return $m.Groups['game'].Value.Trim() }
     $m = [regex]::Match($File.BaseName, '^(?<game>.+?)[\s_\-]+(?:replay[\s_\-]+|clip[\s_\-]+)?\d{4}[.\-_]?\d{2}[.\-_]?\d{2}')
+    $generic = '^(Captures|Clips|Highlights|Radeon ReLive|Medal|NVIDIA|Videos|Movies|Desktop|Replays?|Replay Buffer|Recordings?|Screen Recording|Screen Shot|Screenshot|Clip|Video|OBS)$'
     if ($m.Success) {
         $g = $m.Groups['game'].Value.Trim([char[]]@(' ', '_', '-'))
-        if ($g) { return $g }
+        if ($g -and $g -notmatch $generic) { return $g }
     }
     $parent = $File.Directory.Name
-    if ($parent -match '^(Captures|Clips|Highlights|Radeon ReLive|Medal|NVIDIA|Videos|Replays)$') { return 'Unknown' }
+    if ($parent -match $generic) { return 'Clips' }
     return $parent
 }
 
@@ -473,14 +549,25 @@ function Save-KillStrip {
 
 function Invoke-Encode {
     <#
-      Runs ffmpeg with -Pre (inputs, filters, maps) + video encoder args + -Post, trying
-      h264_nvenc first and libx264 second. -VideoK > 0 means a bitrate target (for -TargetMB).
+      Runs ffmpeg with -Pre (inputs, filters, maps) + video encoder args + -Post, trying the
+      hardware encoder first (h264_nvenc on Windows, h264_videotoolbox on macOS) and libx264
+      second. -VideoK > 0 means a bitrate target (for -TargetMB).
       Returns the encoder name that worked, or $null.
     #>
     param([string]$FFmpeg, [string[]]$Pre, [string[]]$Post, [string]$Out, [double]$VideoK = 0)
-    foreach ($enc in @('h264_nvenc', 'libx264')) {
+    $hw = 'h264_nvenc'
+    if ($script:OnMac) { $hw = 'h264_videotoolbox' }
+    foreach ($enc in @($hw, 'libx264')) {
         if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Force }
-        if ($enc -eq 'h264_nvenc') {
+        if ($enc -eq 'h264_videotoolbox') {
+            # Apple VideoToolbox. Quality mode (-q:v) needs Apple silicon; Intel Macs fall back to libx264.
+            if ($VideoK -gt 0) {
+                $v = @('-c:v', 'h264_videotoolbox', '-b:v', ('{0}k' -f [math]::Floor($VideoK)),
+                       '-maxrate', ('{0}k' -f [math]::Floor($VideoK * 1.3)), '-bufsize', ('{0}k' -f [math]::Floor($VideoK * 2)))
+            } else {
+                $v = @('-c:v', 'h264_videotoolbox', '-q:v', '65')
+            }
+        } elseif ($enc -eq 'h264_nvenc') {
             if ($VideoK -gt 0) {
                 $v = @('-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-b:v', ('{0}k' -f [math]::Floor($VideoK)),
                        '-maxrate', ('{0}k' -f [math]::Floor($VideoK * 1.3)), '-bufsize', ('{0}k' -f [math]::Floor($VideoK * 2)))
@@ -499,6 +586,7 @@ function Invoke-Encode {
         $r = Invoke-Native -Exe $FFmpeg -Arguments $ffArgs
         if ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath $Out) -and (Get-Item -LiteralPath $Out).Length -gt 0) { return $enc }
         if ($enc -eq 'h264_nvenc') { Write-Host 'h264_nvenc failed or unavailable (normal on AMD/Intel GPUs); retrying with libx264...' }
+        if ($enc -eq 'h264_videotoolbox') { Write-Host 'h264_videotoolbox failed or unavailable (normal on Intel Macs); retrying with libx264...' }
     }
     if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Force }
     return $null
@@ -511,9 +599,12 @@ function Get-PlayerFile {
 
 function Get-OutputRoot {
     # Where saved clips and reels go (a <Game> subfolder is added by the callers):
-    # the NVIDIA save folder when the NVIDIA app is set up, otherwise Videos\Clips.
-    $nv = Get-NvidiaFolders
-    if ($nv.FromRegistry -or (Test-Path -LiteralPath $nv.SaveFolder)) { return $nv.SaveFolder }
+    # Windows: the NVIDIA save folder when the NVIDIA app is set up, otherwise Videos\Clips.
+    # macOS: Movies/Clips.
+    if ($script:OnWindows -or $script:Sandbox) {
+        $nv = Get-NvidiaFolders
+        if ($nv.FromRegistry -or (Test-Path -LiteralPath $nv.SaveFolder)) { return $nv.SaveFolder }
+    }
     return (Join-Path (Get-VideosFolder) 'Clips')
 }
 
@@ -568,9 +659,11 @@ function Get-TimeWindow {
 # Kept in %LOCALAPPDATA%\clip-picker\history.csv so it survives skill updates.
 
 function Get-DataDir {
+    # %LOCALAPPDATA%\clip-picker on Windows, ~/Library/Application Support/clip-picker on macOS.
     $base = $env:LOCALAPPDATA
+    if ($script:OnMac) { $base = Join-Parts $HOME @('Library', 'Application Support') }
     if ($script:Sandbox) { $base = $script:Sandbox }
-    if (-not $base) { $base = $env:TEMP }
+    if (-not $base) { $base = Get-TempDir }
     $d = Join-Path $base 'clip-picker'
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     return $d
@@ -632,12 +725,14 @@ function Get-History {
 
 function Get-SavedIndex {
     # name|size -> full path, for every clip in the recorders' saved folders and the save folder.
-    $roots = @(Get-ClipSources -Recorder All | Where-Object { $_.Role -eq 'Saved' -and $_.Exists } | ForEach-Object { $_.Path })
+    $roots = @(Get-ClipSources -Recorder All | Where-Object { $_.Role -eq 'Saved' -and $_.Exists })
     $outRoot = Get-OutputRoot
-    if ((Test-Path -LiteralPath $outRoot) -and ($roots -notcontains $outRoot)) { $roots += $outRoot }
+    if ((Test-Path -LiteralPath $outRoot) -and (@($roots | Where-Object { $_.Path -eq $outRoot }).Count -eq 0)) {
+        $roots += [pscustomobject]@{ Path = $outRoot; Recurse = $true }
+    }
     $index = @{}
     foreach ($r in $roots) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $r -Recurse -File -ErrorAction SilentlyContinue)) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $r.Path -Recurse:([bool]$r.Recurse) -File -ErrorAction SilentlyContinue)) {
             $index[(Get-ClipKey $f.Name $f.Length)] = $f.FullName
         }
     }
