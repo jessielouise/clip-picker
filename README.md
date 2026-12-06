@@ -11,6 +11,17 @@ Overwatch 2, Marvel Rivals and more.
 Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar**, **Medal** and **OBS**
 on Windows, and with **OBS** and **macOS screen recordings** on a Mac.
 
+## Contents
+
+- [Requirements (Windows)](#requirements-windows)
+- [Requirements (Mac)](#requirements-mac)
+- [Install](#install)
+- [Check it works](#check-it-works-1-minute)
+- [Example prompts](#example-prompts)
+- [What's inside](#whats-inside)
+- [How kill detection works](#how-kill-detection-works)
+- [Limits](#limits)
+
 ## Requirements (Windows)
 
 - Windows 10 or 11 with Windows PowerShell 5.1 (built in).
