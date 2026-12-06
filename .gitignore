@@ -1,0 +1,9 @@
+# Test kit output kept with -Keep, and stray build folders
+clip-picker-test-report.txt
+clip-picker-test-*/
+*.tmp
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
