@@ -1,16 +1,16 @@
 # clip-picker
 
-A [Claude Code](https://claude.com/claude-code) skill for Fortnite players on Windows with
-NVIDIA graphics. It looks through the automatic **NVIDIA app Highlights** kill clips, picks
-your best one, saves it out of the Temp folder before Windows cleans it up, and can join
-back-to-back kills into a single reel.
+A [Claude Code](https://claude.com/claude-code) skill that finds your best game clips on
+Windows, works out the exact moment of each kill, and turns them into tight videos: reels
+with slow-mo and transitions, vertical 9:16 copies for TikTok / YouTube Shorts, and
+thumbnails. Built around Fortnite, with ranking guides for Valorant, CS2, Apex, Call of Duty,
+Overwatch 2, Marvel Rivals and more.
+
+Works with **NVIDIA app Highlights**, **AMD ReLive**, **Xbox Game Bar** and **Medal**.
 
 ## Requirements
 
 - Windows 10 or 11 with Windows PowerShell 5.1 (built in).
-- An NVIDIA GPU with the **NVIDIA app** installed and **Highlights turned on** for your game
-  (NVIDIA app → Settings / Overlay → Highlights; enable it for Fortnite, including
-  eliminations).
 - [Claude Code](https://claude.com/claude-code).
 - ffmpeg:
 
@@ -19,30 +19,36 @@ back-to-back kills into a single reel.
   ```
 
   You don't need to restart your terminal; the scripts search the WinGet folder.
+- A clip recorder:
+  - **NVIDIA app** with Highlights on for your game (NVIDIA app → Settings → Highlights,
+    including eliminations). Auto kill clips, and the most accurate (clip names say kill
+    vs death). Also gives fast NVENC encoding.
+  - **AMD Software (ReLive)** instant replay, **Xbox Game Bar** (Win+Alt+G) or **Medal**.
+    These clip what you save; kill moments are found from the sound.
 
 ## Install
 
 **Quickest:** extract `clip-picker.zip` into `%USERPROFILE%\.claude\skills\` (the zip already
-contains a `clip-picker` folder), then go to step 3.
+contains a `clip-picker` folder).
 
-1. Download or clone this repository.
-2. Copy the folder to `%USERPROFILE%\.claude\skills\clip-picker`, so that
-   `%USERPROFILE%\.claude\skills\clip-picker\SKILL.md` exists. In PowerShell, from the
-   repository folder:
+Or from a clone of this repository, in PowerShell:
 
-   ```powershell
-   $dest = "$env:USERPROFILE\.claude\skills\clip-picker"
-   New-Item -ItemType Directory -Force -Path $dest | Out-Null
-   Copy-Item -Recurse -Force SKILL.md, player.md, scripts $dest
-   ```
+```powershell
+$dest = "$env:USERPROFILE\.claude\skills\clip-picker"
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+Copy-Item -Recurse -Force SKILL.md, player.md, scripts $dest
+```
 
-3. Open `player.md` in that folder and fill in your gamertag, main games, Discord upload
-   tier and any preferences. It is optional, but the gamertag helps Claude spot your lines
-   in the kill feed.
-4. Start a new Claude Code session so the skill is picked up.
+Then start a new Claude Code session and say:
 
-To rebuild the zip yourself, copy the skill files into a folder named `clip-picker` and zip
-that folder, so the archive has `clip-picker\SKILL.md` at its top:
+> **set up clip picker**
+
+Claude checks ffmpeg, your graphics card and where your clips are, then asks a few quick
+questions in one message (gamertag, games, recorder, Discord limit, reel style) and fills in
+`player.md` for you. You can also edit `player.md` by hand.
+
+To rebuild the zip, copy the skill files into a folder named `clip-picker` and zip that
+folder, so the archive has `clip-picker\SKILL.md` at its top:
 
 ```powershell
 $tmp = Join-Path $env:TEMP 'clip-picker-zip'
@@ -53,32 +59,53 @@ Compress-Archive -Force -Path "$tmp\clip-picker" -DestinationPath clip-picker.zi
 
 ## Example prompts
 
-- "pick my best clip"
-- "what was my best kill tonight?"
-- "rank my Fortnite highlights from the last 3 hours"
-- "make a reel of my back-to-back kills"
-- "make that reel small enough for Discord"
-- "where did my NVIDIA clips go?"
+- "set up clip picker"
+- "pick my best clip" / "what was my best kill tonight?"
+- "rank my Valorant clips from the last 3 hours"
+- "make a reel of my back-to-back kills with slow-mo"
+- "make that a vertical for TikTok" / "give it a thumbnail"
+- "make it small enough for Discord"
+- "where did my clips go?"
+- "clear the old clips out of Temp" / "delete the last hour of clips" / "delete everything from Saturday night"
+- "pick my best kill from last weekend"
 
 ## What's inside
 
 | File | What it does |
 |---|---|
-| `SKILL.md` | Workflow and the epic-elimination rubric Claude follows. |
-| `player.md` | Your profile template (gamertag, games, Discord tier, preferences). |
-| `scripts/common.ps1` | Shared helpers: finds ffmpeg, reads NVIDIA's folders from the registry, parses clip names. |
-| `scripts/grab-frames.ps1` | Finds recent clips and makes a contact sheet plus two end frames per clip; spots kill streaks. |
-| `scripts/save-clip.ps1` | Copies clips to `Videos\NVIDIA\<Game>\` and checks the copy. Never moves or deletes. |
-| `scripts/make-reel.ps1` | Joins kills into one video with exact cuts, trimming dead time and overlap. `-TargetMB` for Discord. |
+| `SKILL.md` | Setup flow, workflow and the epic-elimination rubric Claude follows. |
+| `player.md` | Your profile (gamertag, games, recorder, Discord limit, reel style). |
+| `scripts/common.ps1` | Shared helpers: finds ffmpeg and recorder folders, parses clip names, detects kill moments. |
+| `scripts/check-setup.ps1` | Read-only check: ffmpeg, GPU, recorder folders with clip counts, player.md. |
+| `scripts/grab-frames.ps1` | Finds clips, detects each kill moment, makes a contact sheet, kill frame, kill strip and end frame per clip; spots kill streaks. |
+| `scripts/frame-at.ps1` | Stills at chosen times, to double-check a kill or pick a thumbnail. |
+| `scripts/save-clip.ps1` | Copies clips to `<save folder>\<Game>\` and checks the copy. Never moves or deletes. |
+| `scripts/make-reel.ps1` | Cuts around each kill (no dead time): slow-mo, transitions, vertical 9:16, thumbnail, Discord size target. |
+| `scripts/clean-temp.ps1` | Lists Temp clips (older than N days, the last N minutes / hours / days, any date range, or chosen ones) and deletes them only when you say yes, to the Recycle Bin. |
 
-Scratch frames go to `%TEMP%\clip-picker\` and are deleted by Claude after each review.
+Saved clips and reels go to the NVIDIA app's save folder (usually `Videos\NVIDIA\<Game>`), or
+`Videos\Clips\<Game>` if you don't use the NVIDIA app. Scratch frames go to
+`%TEMP%\clip-picker\` and are deleted after each review.
+
+## How kill detection works
+
+Each clip's audio is scanned in 50 ms steps for the sharpest jump in loudness (the shot and
+the elimination sound), favouring the part of the clip where recorders put the kill. Claude
+then checks a strip of frames around that moment for the elimination pop or the new kill
+feed line, and corrects the time if needed. Reels are cut a few seconds before each kill
+(`-Lead`) to just after it (`-Tail`), and close kills play on as one continuous shot.
 
 ## Limits
 
-- Claude judges clips from **still frames**, not playback. It reads a contact sheet per clip
-  and two full-size frames near the end, which catches the kill feed, XP pops, captions and
-  HUD well, but can miss what happens between frames. Watch the top one or two yourself.
-- **NVIDIA only** for now. AMD ReLive, Xbox Game Bar and Medal clip folders are a future idea.
-- Tuned for **Fortnite**'s HUD and NVIDIA's Elimination / Eliminated clip names. Other games
-  with Highlights will be found and can be saved or joined, but the rubric is Fortnite-specific.
-- Unsaved Highlights live in Temp; if Windows has already cleaned them up, they're gone.
+- Claude judges clips from **still frames**, not playback. Watch the top one or two yourself.
+- Kill detection uses **sound plus a visual check by Claude**, not text recognition. Loud
+  moments that aren't kills (explosions, music, voice chat in the recording) can fool the
+  sound scan; the strip check is there to catch that. Clips with no game audio fall back to
+  85% of the way through.
+- Only NVIDIA clip names say kill or death. AMD, Xbox and Medal clips are treated as
+  "a clip with a kill in it"; long manual recordings work but the kill detection only looks
+  at the second half.
+- The AMD, Xbox and Medal folders are the usual defaults. If you moved them, put the folder
+  in `player.md`.
+- The rubric is most detailed for Fortnite's default HUD; other games use shorter guides.
+- Clip cleanup only touches Temp (NVIDIA Highlights), never saved folders, and always asks first.

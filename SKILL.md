@@ -1,92 +1,200 @@
 ---
 name: clip-picker
-description: Reviews NVIDIA app Highlights clips (auto-recorded kills) on Windows, ranks them with an epic-elimination rubric, saves the best one out of the Temp folder, and joins back-to-back kills into one reel with ffmpeg. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of several kills or a streak, wants a clip small enough for Discord, or asks where their NVIDIA / ShadowPlay / Highlights clips went.
+description: Finds and reviews the player's game clips on Windows (NVIDIA app Highlights, AMD ReLive, Xbox Game Bar, Medal), pins down the exact moment of each kill, ranks them with an epic-elimination rubric, saves the best out of Temp, and makes tight reels with slow-mo, transitions, a vertical 9:16 copy for TikTok / Shorts and a thumbnail. Use when the player asks to pick, rank, review or find their best clip, kill, play or highlight ("what was my best kill tonight?", "any good clips?"), wants a montage, reel or compilation of kills or a streak, wants a clip for Discord, TikTok or YouTube, wants slow-mo or a thumbnail, asks where their clips went, wants to free up space or delete clips (old ones, the last hour, specific ones), or says "set up clip picker".
 ---
 
 # Clip picker
 
-NVIDIA app Highlights saves an automatic ~20 s clip around every kill (and death) into a
-**TEMP** folder, `%LOCALAPPDATA%\Temp\Highlights\<Game>\`. Clips stay there only until temp
-cleanup wipes them; they reach the save folder (usually `Videos\NVIDIA`) only if saved.
-This skill finds them, looks at stills from each one, picks the best, saves it safely, and
-can stitch a streak of kills into one video.
+Game recorders save short clips of kills. This skill finds them, works out exactly when the
+kill happens in each one, looks at stills around that moment, picks the best, saves it
+safely, and can cut a tight reel or a vertical short.
 
-Filenames look like `Fortnite 2026.12.05 - 22.57.27.15.Elimination.DVR.mp4`:
-- the timestamp is roughly the clip's **end** time;
-- `.Elimination.` = the player got a kill, `.Eliminated.` = the player died;
-- the kill itself usually lands 80-95% of the way through the clip.
+Supported recorders (`check-setup.ps1` shows which exist on this PC):
 
-## Setup and how to run the scripts
+| Recorder | Where clips are | Notes |
+|---|---|---|
+| NVIDIA app Highlights | `%LOCALAPPDATA%\Temp\Highlights\<Game>\` (Temp!) and the save folder, usually `Videos\NVIDIA` | Auto kill clips. Temp clips can be wiped by cleanup until saved. Names: `Fortnite 2026.12.05 - 22.57.27.15.Elimination.DVR.mp4`, time = clip END; `.Elimination.` = kill, `.Eliminated.` = death. |
+| AMD ReLive (AMD Software) | `Videos\Radeon ReLive` (or the folder set in AMD Software) | Instant replays the player saved. |
+| Xbox Game Bar | `Videos\Captures` (Win+Alt+G saves the last 30 s) | Any GPU. |
+| Medal | `Videos\Medal` or `C:\Medal` | Any GPU. |
+
+Only NVIDIA names say kill vs death; other recorders' clips are "Clip" and the kill moment
+comes from the sound. If the player's clips are elsewhere, use the folders in `player.md` or
+ask, then pass `-Path <folder>`.
+
+## Running the scripts
 
 The scripts are in the `scripts` folder next to this file (normally
-`%USERPROFILE%\.claude\skills\clip-picker\scripts`). They are Windows PowerShell 5.1 scripts.
-
-From Git Bash (Claude Code's default shell on Windows):
+`%USERPROFILE%\.claude\skills\clip-picker\scripts`). From Git Bash (Claude Code's default
+shell on Windows):
 
 ```bash
 powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\scripts\grab-frames.ps1" -Hours 24
 ```
 
-From PowerShell:
+From PowerShell, use `"$env:USERPROFILE\.claude\skills\clip-picker\scripts\..."` instead. Pass
+clip paths as separate quoted arguments. If a script prints `FFMPEG_MISSING`, offer to run
+`winget install --id Gyan.FFmpeg -e`, then run it again (no shell restart needed).
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.claude\skills\clip-picker\scripts\grab-frames.ps1" -Hours 24
+| Script | Does |
+|---|---|
+| `check-setup.ps1` | Read-only first-run check: ffmpeg, GPU, recorder folders and clip counts, save folder, player.md status. |
+| `grab-frames.ps1` | Finds clips, detects each kill moment, writes review stills. |
+| `frame-at.ps1` | Stills (and strips) at chosen seconds, to check a kill time or pick a thumbnail. |
+| `save-clip.ps1` | Copies clips to `<save folder>\<Game>\` and verifies them. Never moves or deletes. |
+| `make-reel.ps1` | Tight video around each kill: slow-mo, transitions, vertical copy, thumbnail, size target. |
+| `clean-temp.ps1` | Lists Temp clips (older than N days, the last N hours, or chosen ones); deletes only with `-Delete` after the player says yes. |
+
+## First run and setup
+
+Read `player.md` (next to this file) at the start of every task. Treat any field still
+showing a `<placeholder>` as unknown.
+
+If `player.md` is missing or still all placeholders, or the player says "set up clip picker":
+
+1. Run `check-setup.ps1` and summarise it in plain words: ffmpeg found or not, which
+   graphics card, which recorders have clips, where saves will go.
+2. Ask these in **one short message**, offering what the check found as defaults so the
+   player can just say "yes" or answer only what matters:
+   - Gamertag, exactly as it shows in the kill feed (and squad mates, optional)
+   - Main games
+   - Recorder (pre-fill from the check) and any unusual clip folder
+   - Discord upload limit: Free 10 MB, Nitro Basic 50 MB or Nitro 500 MB; and whether they
+     post to TikTok / YouTube Shorts
+   - Reel taste: slow-mo on kills? transitions? vertical copy always / ask / never?
+   - Offer to clear old Temp clips after saving? (NVIDIA only)
+3. Write their answers into `player.md` (keep the headings; replace placeholders). Then
+   offer to look at their latest clips.
+
+If ffmpeg is missing, offer to install it before anything else. If no recorder folder
+has clips, explain how to turn on their recorder: NVIDIA app → Settings → Highlights
+(enable it for the game, including eliminations); AMD Software → Record & Stream → Instant
+Replay; Xbox Game Bar → Win+G → Capture settings; Medal → clip hotkey / auto-clip settings.
+Don't ask setup questions again once `player.md` is filled; just use it.
+
+## Workflow: pick the best clip
+
+1. **Grab frames.** Run `grab-frames.ps1`. Options: `-Hours 6` (default 24; any amount, decimals
+   fine), `-Since` / `-Until "yyyy-MM-dd HH:mm"` for any range ("Saturday's clips", "last
+   night"; work out the dates from today's date), `-Game Fortnite`,
+   `-Recorder NVIDIA|AMD|Xbox|Medal` (default all), `-Path <file or folder>`, `-IncludeSaved`
+   (NVIDIA saved folder too), `-StreakGap 45`. If it prints `NO_CLIPS`, it lists where it
+   looked: try `-Hours 72`, `-IncludeSaved`, or the player's folders, and tell them.
+
+   Each clip gets `N, Recorder, Game, Time, Kind, Seconds, MB, Streak, Kill, KillConf,
+   KillAlt, File, Sheet, KillFrame, KillStrip, End97`, then `STREAK n: k kills, clips ...`
+   lines and `FRAMES_DIR: <path>`.
+   - `Kill` = seconds into the clip where the kill happens, found from the loudness spike
+     of the shot and elimination sound. `KillConf` is high / medium / low, or `guess` (no
+     clear spike: 85% of the clip). `KillAlt` lists other spikes.
+2. **Read every contact sheet** (`Sheet`, 4x2 grid of 8 moments across the clip, left to
+   right, top to bottom) to see what each clip is and which are worth a closer look. Skip
+   `Kind: Death` clips unless one shows a kill just before the death.
+3. **Verify the kill moment on the top 2-4 candidates.** Read `KillStrip` (6 frames from
+   1 s before to 1.5 s after `Kill`, 0.5 s apart, left to right, top to bottom). The kill is
+   confirmed when the strip shows the elimination: the "ELIMINATION" / eliminated pop in the
+   middle of the screen, a new kill feed line with the player's gamertag, or the kill
+   counter going up. If it isn't there, check `KillAlt` times or the sheet and run
+   `frame-at.ps1 "<File>" -At "<t1>,<t2>" -Strip` to find it. Note the corrected second;
+   you'll pass it to `make-reel.ps1 -KillAt`.
+4. **Read `KillFrame` and `End97`** of the top candidates (full 1280 px): kill feed, XP
+   popups, quest toasts, announcer captions, players-left counter and health are readable.
+5. **Rank with the rubric below.** Within a tier, prefer clear on-screen proof over guesses.
+6. **Answer briefly.** Winner first (time, what happened, tier and why, 2-4 lines), then a
+   short runner-up list. Say plainly that you judged from still frames, not playback, and
+   suggest the player watch the top 1-2. Give the file path.
+7. **Save the winner** if it is in a Temp folder (NVIDIA Highlights): `save-clip.ps1 "<File>"`.
+   It copies to `<save folder>\<Game>\` and verifies the size. Clips already in a recorder's
+   saved library don't need saving. Offer to save the runners-up.
+8. **Offer a video.** A tight cut of the winner (`make-reel.ps1` with one clip) for Discord /
+   YouTube, and for any `STREAK` with 2+ kills, a reel. Follow `player.md` taste (slow-mo,
+   transitions, vertical, Discord limit); if unknown, suggest the defaults below.
+9. **Offer cleanup (NVIDIA Temp only)** once clips are safely saved; see "Clearing Temp
+   clips". Always ask first.
+10. **Delete the scratch folder** `FRAMES_DIR` (only that folder, under `%TEMP%\clip-picker\`)
+    when you have finished reading frames, and any `frame-at.ps1` folders you made.
+
+Never move, rename or delete the player's clips, except through `clean-temp.ps1 -Delete`
+after the player has said yes to the exact list.
+
+## Making a reel or a tight clip
+
+```bash
+powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\scripts\make-reel.ps1" "<clip 1>" "<clip 2>" -KillAt "16.4,auto" -SlowMo -Vertical
 ```
 
-If the skill lives somewhere else, use that folder instead. Pass clip paths as separate quoted
-arguments. ffmpeg is required; if a script prints `FFMPEG_MISSING`, offer to run
-`winget install --id Gyan.FFmpeg -e`, then run the script again (it finds ffmpeg inside the
-WinGet folder even when it is not on PATH yet).
+- Clips in any order (sorted by time). One clip gives `<Game> <date> - kill <time>.mp4`,
+  several give `<Game> <date> - <N>-kill reel <time>.mp4`, in `<save folder>\<Game>\`.
+- **Cuts around each kill:** `-Lead 4.5` seconds before and `-Tail 2.5` after (defaults), so
+  there's no dead time. Kills close together play on continuously with no repeated
+  footage (hard cut). Pass verified times with `-KillAt` (comma-separated in clip-time order,
+  `auto` keeps detection). `-Keep 12` = old mode, last 12 s of each clip; `-Full` = whole clips.
+- **Slow-mo:** `-SlowMo` plays 0.5 s before to 0.7 s after each kill at `-SlowFactor 0.5`.
+- **Transitions:** `-Transition fade` (default) between separate kills; also `fadeblack`,
+  `dissolve`, `wipeleft`, `slideleft`, `smoothleft`, `circleopen`, `zoomin`, ... or `none`.
+  `-FadeSec 0.3`.
+- **Vertical 9:16:** `-Vertical` also writes `... vertical.mp4` (1080x1920) for TikTok, Shorts and
+  Reels. `-VerticalStyle crop` (default) fills the screen from the centre, where the
+  crosshair is; `fit` shows the whole frame over a blurred background, which keeps the
+  kill feed visible as proof.
+- **Thumbnail:** written automatically as `... thumb.jpg` (1280 px, just after the kill of the
+  last clip; `-ThumbClip N` picks another, `-NoThumb` skips). Read it to check it looks good;
+  if not, find a better moment with `frame-at.ps1` and rerun with `-ThumbClip`.
+- **Size:** `-TargetMB 10` / `50` / `500` for Discord Free / Nitro Basic / Nitro; it sets the
+  bitrate and lowers resolution if needed (also for the vertical copy).
+- It prints a cut table, then `REEL`, `DURATION`, `SIZE_MB`, `ENCODER`, `THUMB`, `VERTICAL`.
+  Pass these on. NVENC is used on NVIDIA cards, libx264 elsewhere (slower, same quality).
 
-**Read `player.md` first** if it exists next to this file. It gives the player's gamertag
-(to spot their own lines in the kill feed), their main games, their Discord upload limit
-and preferences such as loving back-to-back reels. Ignore any field still showing a
-`<placeholder>`.
+Suggested defaults when `player.md` says nothing: one-kill clips plain; 2+ kill reels with
+`-Transition fade`; offer `-SlowMo` for S/A-tier kills and `-Vertical` if they post shorts.
 
-## Workflow
+## Clearing Temp clips
 
-1. **Grab frames.** Run `grab-frames.ps1`. Useful options:
-   - `-Hours 6` (default 24): how far back to look. If it prints `NO_CLIPS`, try `-Hours 72`
-     and `-IncludeSaved` before giving up, and tell the player where you looked.
-   - `-Game Fortnite`: one game only (the Highlights subfolder name).
-   - `-Path <file or folder>`: review specific clips.
-   - `-StreakGap 45`: clips within this many seconds of each other share a `Streak` id.
+NVIDIA Highlights clips sit in Temp and pile up (~150 MB each). `clean-temp.ps1` only ever
+touches Temp folders, and is a dry run unless given `-Delete`. Pick what to select from
+what the player said:
 
-   Each clip gets `N, Game, Time, Kind, Seconds, MB, Streak, File, Sheet, End85, End97`.
-   After the list come `STREAK n: k kills, clips ...` lines for multi-kill streaks and a
-   final `FRAMES_DIR: <path>` line.
-2. **Read every contact sheet** (`Sheet`) with the Read tool. Each is a 4x2 grid of 8
-   moments across the clip, left to right, top to bottom. Use them to spot fights, builds,
-   storm, end-game moments and which clips are worth a closer look. Skip `Kind: Death`
-   clips unless one shows a kill just before the death.
-3. **Read the end frames of the top 2-3 candidates** (`End85`, `End97`, full 1280 px). That
-   is where the kill feed, XP popups, announcer captions and players-left counter are
-   readable. Read more if two clips are close.
-4. **Rank with the rubric below.** Within a tier, prefer clear on-screen proof (kill feed
-   line with the player's gamertag, a big XP pop, a caption) over guesses.
-5. **Answer briefly.** Name the winner (time, what happened, tier and why, in 2-4 lines),
-   then a short runner-up list. Say plainly that you judged from still frames, not
-   playback, and suggest the player watch the top 1-2 to confirm. Give the file path.
-6. **Save the winner** with `save-clip.ps1 "<File>"`. It **copies** the clip to
-   `<save folder>\<Game>\` and verifies the size. Never move, rename or delete the
-   original clips, and never delete anything in the Highlights or save folders. Offer to
-   save the runners-up too.
-7. **Offer a reel for streaks.** If a `STREAK` line shows 2+ kills (or the player asks for a
-   montage), offer to join them with `make-reel.ps1` (details below). If `player.md` says
-   they love back-to-back reels, offer it up front.
-8. **Clean up.** Delete the `FRAMES_DIR` folder printed by `grab-frames.ps1` (only that
-   scratch folder, under `%TEMP%\clip-picker\`) once you have finished reading frames.
+| Player says | Run |
+|---|---|
+| (after saving) "clear the old ones" / your own offer | `clean-temp.ps1 -Days 3` (or their `player.md` preference) |
+| "delete the last hour" / "last 20 minutes" / "last 3 days" | `clean-temp.ps1 -LastHours 1` / `0.33` / `72` |
+| "delete last night's clips", "everything from Saturday", "9 to 11pm yesterday" | `clean-temp.ps1 -Since "<yyyy-MM-dd HH:mm>" -Until "<yyyy-MM-dd HH:mm>"` |
+| "everything before last week" | `clean-temp.ps1 -Until "<yyyy-MM-dd> 00:00"` (or `-Days 7`) |
+| "delete clips 3 and 5", "bin the bad ones" | `clean-temp.ps1 "<File 3>" "<File 5>"` (paths from `grab-frames.ps1`) |
+
+**Any amount of time works.** Turn the player's words into a window yourself: check today's
+date and time first (`Get-Date`), then use `-LastHours` for "the last N minutes / hours /
+days" (decimals fine) and `-Since` / `-Until` (local time, `yyyy-MM-dd HH:mm`; a bare date
+for `-Until` means through the end of that day) for named days, nights or ranges. "Last
+night" usually means the evening session, e.g. 18:00 yesterday to 04:00 today; if a
+phrase is ambiguous, say the exact range you picked in your question to the player. The
+dry run prints `SELECTION:` with the exact range so you can echo it back.
+
+1. Run the dry run. It lists the selected clips, which have a verified saved copy, and the MB.
+2. Tell the player what would go, e.g. "12 old clips (1.8 GB) in Temp already have saved
+   copies; 30 more (4.4 GB) were never saved. Clear the saved ones?" Ask; never assume.
+   Recent clips (last hour, tonight) are usually **unsaved**, so say so plainly: deleting
+   them means they are gone once the Recycle Bin is emptied. Offer to save any keepers first.
+3. Only after a clear yes, rerun the same command with `-Delete`. By default only clips with
+   a saved copy are removed; add `-IncludeUnsaved` only when the player explicitly agreed to
+   lose unsaved ones (which "delete the last hour" usually means: confirm it). Files go to
+   the Recycle Bin unless they ask for `-Permanent`.
+
+Never delete anything in a saved folder (AMD, Xbox, Medal libraries or the NVIDIA save
+folder); if asked to, say this skill only clears Temp clips and they can delete those in
+File Explorer. Never clean without asking in this conversation.
 
 ## Epic elimination rubric
 
-Rank by the highest tier a clip earns, then by how many cues stack up.
+Rank by the highest tier a clip earns, then by how many cues stack up. Written for Fortnite;
+other games map onto the same tiers (see "Other games").
 
 **S tier**
-- Victory Royale, or the final kill of the match ("#1", "Victory Royale" banner, 1-2 players left).
+- Victory Royale / match win, or the final kill of the match ("#1", "Victory Royale" banner, 1-2 players left).
 - Boss, Infinite, bounty or special NPC kill (announcer caption naming them, boss medallion,
   bounty reward popup). Example: an "Infinite eliminated" caption with a 1,000 XP bonus quest.
-- 3+ kills within about 30 s, e.g. a squad wipe (several kill feed lines with the player's name,
-  "squad eliminated", a `STREAK` with 3+ kills).
+- 3+ kills within about 30 s, e.g. a squad wipe (several kill feed lines with the player's
+  name, "squad eliminated", a `STREAK` with 3+ kills).
 - 1vX clutch: the player wins a fight against several opponents at once.
 
 **A tier**
@@ -100,7 +208,7 @@ Rank by the highest tier a clip earns, then by how many cues stack up.
 
 **B tier**
 - Mid-air, sliding, or build-fight kills (ramps and walls going up, edits, the player in the air).
-- Great visuals: a clean view of the knock or elimination, a nice location, dramatic storm or sunset.
+- Great visuals: a clean view of the elimination, a nice location, dramatic storm or sunset.
 
 **C tier**
 - Plain early-game kills with nothing else going on.
@@ -115,48 +223,46 @@ Rank by the highest tier a clip earns, then by how many cues stack up.
 
 | Cue | Where it appears | What it tells you |
 |---|---|---|
+| Elimination pop | centre of the screen, on or near the target | the kill moment itself ("ELIMINATION" / eliminated text, sometimes the distance) |
 | Kill feed | left side, middle | "<player> eliminated <enemy>" lines; the verb hints at the weapon ("bludgeoned" = pickaxe); a distance in metres = long shot |
 | Elimination counter / players left | top right, next to the minimap | players remaining (≤10 = late game), the player's kill count |
 | XP popups and quest toasts | right side, or mid-right | "+XP", quest completion, bonus amounts (≥5,000 = A tier) |
 | Announcer captions / banners | top centre or centre | "Infinite eliminated", boss or bounty messages, "Victory Royale" |
 | Health and shield bars | bottom left | low HP clutch (health + shield < 30) |
 | Weapon hotbar / scope | bottom right / full screen | what weapon was used; a scope overlay = snipe |
-| Elimination marker | centre, on the target | the "eliminated" pop and sometimes the distance |
 
-The kill feed lines that matter are the ones with the player's gamertag from `player.md`. If no
-gamertag is set, use the `.Elimination.` filename (it is always the player's kill) and the
-moment the counter goes up.
+The kill feed lines that matter are the ones with the player's gamertag from `player.md`. If
+no gamertag is set, use the `.Elimination.` filename (always the player's kill) and the
+moment the counter goes up. HUD layouts can be customised; if things aren't where the table
+says, look for them elsewhere rather than assuming they're absent.
 
-## Making a reel
+### Other games
 
-```bash
-powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE\.claude\skills\clip-picker\scripts\make-reel.ps1" "<clip 1>" "<clip 2>" "<clip 3>"
-```
+Use the same tiers with each game's own big moments. Look for the kill feed (usually top
+right in these games), the centre-screen kill marker or medal, and round / match banners.
 
-- Clips can be passed in any order; they are sorted by clip time.
-- By default it keeps the last 12 s of each clip (`-Keep 12`) and trims any overlap with
-  the previous clip, so nothing is shown twice. `-Keep 15` gives more build-up.
-  `-Full` keeps whole clips (overlapping footage may then repeat).
-- It re-encodes for exact cuts: NVIDIA NVENC first, falling back to libx264. Output size,
-  frame rate and SAR follow the first clip; if any clip has no audio the reel is silent.
-- `-TargetMB 10` / `50` / `500` aims under a Discord limit (Free / Nitro Basic / Nitro) by
-  setting the bitrate and, if needed, lowering the resolution. Use the player's limit
-  from `player.md` when they say they want to post it on Discord.
-- Default output: `<save folder>\<Game>\<Game> <date> - <N>-kill reel <time>.mp4`.
-  It prints `REEL`, `DURATION`, `SIZE_MB` and `ENCODER`; pass these on to the player.
+| Game | S tier | A tier |
+|---|---|---|
+| Valorant | Ace (5 kills in a round), 1v3+ clutch, round-winning clutch | 3-4 kills in a round (triple / quadra), 1v2 clutch, Operator / long-range or knife kill |
+| Counter-Strike 2 | Ace, 1v3+ clutch | 3-4k round, 1v2 clutch, AWP no-scope or wallbang, knife / Zeus kill |
+| Apex Legends | Squad wipe, kill-leader or champion-squad elimination, game-winning kill | Multiple knocks in seconds, low-HP clutch, long-range snipe, finisher |
+| Call of Duty (Warzone / MP) | Squad wipe, game-winning kill, 5+ kill streak | Double / triple kill, long-range snipe, low-HP clutch, knife / throwing-knife kill |
+| Overwatch 2 | Team kill / wipe, game-saving ult with multiple kills | Multi-kill, low-HP solo kill on a key target |
+| Marvel Rivals | Team wipe, multi-kill ultimate | Double / triple KO, low-HP clutch |
+| Anything else | Match win, wiping a whole team, 3+ quick kills, 1vX | Double kill, clutch on low health, late-game kill, unusual weapon |
 
-Avoid `ffmpeg -f concat -c copy` for reels: it leaves timestamp glitches at seams and
-can't cut off dead time or overlap.
+If unsure of a game's HUD, describe what you see rather than guessing.
 
 ## Where did my clips go?
 
-Run `grab-frames.ps1` (it prints `HIGHLIGHTS:` and `SAVE_FOLDER:`), or read the registry
-directly: `HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS` holds
-`DefaultPathW` (save folder) and `TempFilePath` as REG_BINARY UTF-16LE strings; decode with
+Run `check-setup.ps1`: it lists every recorder folder, whether it exists, how many clips it
+holds and the newest one. For NVIDIA, the registry key
+`HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS` holds `DefaultPathW` (save
+folder) and `TempFilePath` as REG_BINARY UTF-16LE strings; decode with
 `[Text.Encoding]::Unicode.GetString($v).TrimEnd([char]0)`. Highlights are in
 `<TempFilePath>\Highlights\<Game>\`. Explain that unsaved Highlights are temporary and that
-temp cleanup (Windows Storage Sense, disk cleanup tools) can delete them, so good ones should
-be saved promptly.
+temp cleanup (Windows Storage Sense, disk cleanup tools) can delete them, so good ones
+should be saved promptly.
 
 ## PowerShell 5.1 notes (for any ad-hoc commands)
 

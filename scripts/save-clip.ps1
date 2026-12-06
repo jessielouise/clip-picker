@@ -1,11 +1,12 @@
 <#
 .SYNOPSIS
-  Copies clips out of the Highlights TEMP folder into the NVIDIA save folder.
+  Copies clips (e.g. out of the NVIDIA Highlights TEMP folder) into the save folder.
 
 .DESCRIPTION
-  Copies (never moves or deletes) each clip to <NVIDIA save folder>\<Game>\ and checks
+  Copies (never moves or deletes) each clip to <save folder>\<Game>\ and checks
   that the copy has the same size as the original. A clip that is already saved with the
-  same size is left alone. Prints one SAVED / ALREADY_SAVED / FAILED line per clip.
+  same size is left alone. The save folder is the NVIDIA app's save folder, or Videos\Clips
+  when the NVIDIA app isn't set up. Prints one SAVED / ALREADY_SAVED / FAILED line per clip.
 
 .PARAMETER Clips
   Clip paths. Pass them as separate arguments; comma-joined also works.
@@ -44,7 +45,7 @@ if ($paths.Count -eq 0) {
     exit 1
 }
 
-$folders = Get-NvidiaFolders
+$root = Get-OutputRoot
 $failed = 0
 foreach ($p in $paths) {
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
@@ -56,7 +57,7 @@ foreach ($p in $paths) {
     $g = $Game
     if (-not $g) { $g = Get-ClipGame $src }
     $dir = $Dest
-    if (-not $dir) { $dir = Join-Path $folders.SaveFolder $g }
+    if (-not $dir) { $dir = Join-Path $root $g }
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
 
     $target = Join-Path $dir $src.Name

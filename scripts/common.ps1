@@ -129,6 +129,80 @@ function Get-NvidiaFolders {
     }
 }
 
+function Get-VideosFolder {
+    $v = [Environment]::GetFolderPath('MyVideos')
+    if (-not $v -and $env:USERPROFILE) { $v = Join-Path $env:USERPROFILE 'Videos' }
+    return $v
+}
+
+function Get-ClipSources {
+    <#
+      Every place a supported recorder might keep clips. One object per folder:
+        Recorder : NVIDIA | AMD | Xbox | Medal
+        Role     : Temp  (unsaved auto clips that temp cleanup can wipe; only NVIDIA Highlights)
+                   Saved (the recorder's normal clip library)
+        Path, Exists
+      NVIDIA paths come from the registry. The AMD, Xbox and Medal paths are the usual
+      defaults; players who moved them can list their folders in player.md and pass -Path.
+    #>
+    param([ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal')][string]$Recorder = 'All')
+    $videos = Get-VideosFolder
+    $list = @()
+
+    if ($Recorder -eq 'All' -or $Recorder -eq 'NVIDIA') {
+        $nv = Get-NvidiaFolders
+        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Temp'; Path = $nv.Highlights }
+        $list += [pscustomobject]@{ Recorder = 'NVIDIA'; Role = 'Saved'; Path = $nv.SaveFolder }
+    }
+
+    if ($Recorder -eq 'All' -or $Recorder -eq 'AMD') {
+        # AMD Software (Adrenalin) ReLive. Any path-like value under its DVR key is tried too.
+        $amd = @()
+        $key = 'HKCU:\Software\AMD\DVR'
+        if (Test-Path -Path $key -ErrorAction SilentlyContinue) {
+            $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+            if ($p) {
+                foreach ($prop in $p.PSObject.Properties) {
+                    if ($prop.Name -like 'PS*') { continue }
+                    $val = ConvertFrom-NvRegValue $prop.Value
+                    if ($val -and $val -match '^[A-Za-z]:\\' -and (Test-Path -LiteralPath $val -PathType Container)) { $amd += $val }
+                }
+            }
+        }
+        if ($videos) { $amd += (Join-Path $videos 'Radeon ReLive') }
+        foreach ($a in ($amd | Select-Object -Unique)) {
+            $list += [pscustomobject]@{ Recorder = 'AMD'; Role = 'Saved'; Path = $a }
+        }
+    }
+
+    if ($Recorder -eq 'All' -or $Recorder -eq 'Xbox') {
+        # Xbox Game Bar saves to the "Captures" known folder.
+        $cap = $null
+        $usf = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+        $p = Get-ItemProperty -Path $usf -ErrorAction SilentlyContinue
+        if ($p) {
+            $v = $p.'{EDC0FE71-98D8-4F4A-B920-C8DC133CB165}'
+            if ($v) { $cap = [Environment]::ExpandEnvironmentVariables([string]$v) }
+        }
+        if (-not $cap -and $videos) { $cap = Join-Path $videos 'Captures' }
+        if ($cap) { $list += [pscustomobject]@{ Recorder = 'Xbox'; Role = 'Saved'; Path = $cap } }
+    }
+
+    if ($Recorder -eq 'All' -or $Recorder -eq 'Medal') {
+        $med = @()
+        if ($videos) { $med += (Join-Path $videos 'Medal') }
+        $med += 'C:\Medal'
+        foreach ($m in $med) { $list += [pscustomobject]@{ Recorder = 'Medal'; Role = 'Saved'; Path = $m } }
+    }
+
+    foreach ($s in $list) {
+        $exists = $false
+        if ($s.Path) { $exists = [bool](Test-Path -LiteralPath $s.Path -PathType Container) }
+        $s | Add-Member -NotePropertyName Exists -NotePropertyValue $exists
+    }
+    return $list
+}
+
 # "Fortnite 2026.12.05 - 22.57.27.15.Elimination.DVR.mp4"
 $script:ClipNameRegex = '^(?<game>.*?)\s+(?<y>\d{4})\.(?<mo>\d{2})\.(?<d>\d{2})\s+-\s+(?<h>\d{2})\.(?<mi>\d{2})\.(?<s>\d{2})(?:\.(?<cs>\d{1,3}))?'
 
@@ -155,24 +229,40 @@ function Get-ClipTime {
 }
 
 function Get-ClipKind {
-    # Kill = ".Elimination.", Death = ".Eliminated.", Replay = manual/instant replay save,
-    # otherwise the event word from the filename (e.g. a future "Victory") or "Clip".
+    # Kill / Death / Replay / Clip, from the NVIDIA event word in the filename.
+    # NVIDIA: ".Elimination." = the player got a kill, ".Eliminated." = the player died.
+    # Other recorders don't name events, so their clips are "Clip".
     param([Parameter(Mandatory = $true)][string]$Name)
     if ($Name -match '\.Elimination\.') { return 'Kill' }
     if ($Name -match '\.Eliminated\.') { return 'Death' }
     $m = [regex]::Match($Name, '\.(?<ev>[A-Za-z][A-Za-z_]*)\.DVR\.mp4$')
-    if ($m.Success) { return $m.Groups['ev'].Value }
+    if ($m.Success) {
+        $ev = $m.Groups['ev'].Value
+        if ($ev -match '^(Kill|Kills|Elimination|Eliminations|Ace|Knockdown|Headshot|Multikill|DoubleKill|TripleKill|Victory|Win)$') { return 'Kill' }
+        if ($ev -match '^(Death|Died|Eliminated|Killed|Knocked)$') { return 'Death' }
+        return $ev
+    }
     if ($Name -match '\.DVR\.mp4$') { return 'Replay' }
     return 'Clip'
 }
 
 function Get-ClipGame {
-    # Game name from the filename prefix, else the parent folder name.
+    # Game name from the filename (text before the first date), else the parent folder name.
+    #   NVIDIA: "Fortnite 2026.12.05 - 22.57.27.15.Elimination.DVR.mp4"
+    #   Xbox Game Bar: "Fortnite 2026-12-05 22-57-27.mp4"
+    #   AMD / others: "Fortnite_replay_2026.12.05-22.57.mp4" and similar
     param([Parameter(Mandatory = $true)]$File)
     if ($File -is [string]) { $File = Get-Item -LiteralPath $File }
     $m = [regex]::Match($File.Name, $script:ClipNameRegex)
     if ($m.Success -and $m.Groups['game'].Value.Trim()) { return $m.Groups['game'].Value.Trim() }
-    return $File.Directory.Name
+    $m = [regex]::Match($File.BaseName, '^(?<game>.+?)[\s_\-]+(?:replay[\s_\-]+|clip[\s_\-]+)?\d{4}[.\-_]?\d{2}[.\-_]?\d{2}')
+    if ($m.Success) {
+        $g = $m.Groups['game'].Value.Trim([char[]]@(' ', '_', '-'))
+        if ($g) { return $g }
+    }
+    $parent = $File.Directory.Name
+    if ($parent -match '^(Captures|Clips|Highlights|Radeon ReLive|Medal|NVIDIA|Videos|Replays)$') { return 'Unknown' }
+    return $parent
 }
 
 function Invoke-Native {
@@ -242,4 +332,217 @@ function Get-MediaInfo {
         Sar      = $kv['sample_aspect_ratio']
         HasAudio = $hasAudio
     }
+}
+
+function Get-KillMoment {
+    <#
+      Estimates when the kill happens in a clip, in seconds from the clip's start, by looking
+      for the sharpest jump in game loudness (the shot and elimination sound) compared with
+      the 1.5 s before it. Moments 68-97% of the way through are favoured, because auto
+      clips put the kill there.
+
+      Returns Time, Confidence (high / medium / low / guess) and Alternatives (other spikes).
+      "guess" means no clear spike (or no audio): Time is then 85% of the clip.
+      This is a heuristic: confirm it on the KillStrip image before trusting it.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FFmpeg,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][double]$Duration,
+        [bool]$HasAudio = $true
+    )
+    $fallback = [pscustomobject]@{ Time = [math]::Round($Duration * 0.85, 2); Confidence = 'guess'; Rise = 0.0; Alternatives = '' }
+    if (-not $HasAudio) { return $fallback }
+
+    # 50 ms windows of RMS loudness, printed to stdout.
+    $af = 'aresample=16000,asetnsamples=n=800:p=0,astats=metadata=1:reset=1,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-'
+    $r = Invoke-Native -Exe $FFmpeg -Arguments @('-hide_banner', '-nostats', '-loglevel', 'error', '-i', $Path,
+        '-vn', '-map', '0:a:0', '-af', $af, '-f', 'null', '-')
+
+    $times = New-Object System.Collections.Generic.List[double]
+    $dbs = New-Object System.Collections.Generic.List[double]
+    foreach ($line in @($r.Output)) {
+        $s = [string]$line
+        $i = $s.IndexOf('pts_time:')
+        if ($i -ge 0) {
+            $v = ConvertTo-Num ($s.Substring($i + 9).Trim())
+            if ($null -ne $v) { $times.Add($v) }
+            continue
+        }
+        $i = $s.IndexOf('RMS_level=')
+        if ($i -ge 0) {
+            $v = ConvertTo-Num ($s.Substring($i + 10).Trim())
+            if ($null -eq $v -or [double]::IsInfinity($v) -or [double]::IsNaN($v) -or $v -lt -100) { $v = -100.0 }
+            $dbs.Add($v)
+        }
+    }
+    $n = [math]::Min($times.Count, $dbs.Count)
+    if ($n -lt 40) { return $fallback }
+
+    $scores = New-Object 'double[]' $n
+    $valid = New-Object 'bool[]' $n
+    for ($i = 0; $i -lt $n; $i++) {
+        $t = $times[$i]
+        if ($t -lt 0.5 * $Duration -or $t -gt $Duration - 0.3) { continue }
+        $lo = [math]::Max(0, $i - 30)
+        $hi = $i - 5
+        if ($hi -le $lo) { continue }
+        $peak = -100.0
+        for ($j = $i; $j -le [math]::Min($n - 1, $i + 3); $j++) { if ($dbs[$j] -gt $peak) { $peak = $dbs[$j] } }
+        $pow = 0.0
+        for ($j = $lo; $j -lt $hi; $j++) { $pow += [math]::Pow(10, $dbs[$j] / 10) }
+        $prior = 10 * [math]::Log10([math]::Max($pow / ($hi - $lo), 1e-10))
+        $f = $t / $Duration
+        $w = 0.75
+        if ($f -ge 0.68 -and $f -le 0.97) { $w = 1.0 }
+        $scores[$i] = ($peak - $prior) * $w
+        $valid[$i] = $true
+    }
+
+    # Up to 3 best spikes at least 1 s apart (ties go to the later one).
+    $order = @(0..($n - 1) | Where-Object { $valid[$_] } | Sort-Object @{ Expression = { $scores[$_] }; Descending = $true }, @{ Expression = { $times[$_] }; Descending = $true })
+    $picked = @()
+    foreach ($i in $order) {
+        $ok = $true
+        foreach ($j in $picked) { if ([math]::Abs($times[$i] - $times[$j]) -lt 1.0) { $ok = $false; break } }
+        if ($ok) { $picked += $i }
+        if ($picked.Count -ge 3) { break }
+    }
+    if ($picked.Count -eq 0) { return $fallback }
+
+    $onsets = @()
+    foreach ($i in $picked) {
+        $peak = -100.0
+        $last = [math]::Min($n - 1, $i + 3)
+        for ($j = $i; $j -le $last; $j++) { if ($dbs[$j] -gt $peak) { $peak = $dbs[$j] } }
+        $on = $i
+        for ($j = $i; $j -le $last; $j++) { if ($dbs[$j] -ge $peak - 3) { $on = $j; break } }
+        $onsets += [math]::Round($times[$on], 2)
+    }
+
+    $best = $scores[$picked[0]]
+    $conf = 'guess'
+    if ($best -ge 12) { $conf = 'high' } elseif ($best -ge 7) { $conf = 'medium' } elseif ($best -ge 4) { $conf = 'low' }
+    if ($conf -eq 'guess') { return $fallback }
+
+    $alts = @()
+    for ($k = 1; $k -lt $onsets.Count; $k++) { $alts += (Format-Num $onsets[$k] '0.0#') }
+    return [pscustomobject]@{
+        Time         = $onsets[0]
+        Confidence   = $conf
+        Rise         = [math]::Round($best, 1)
+        Alternatives = ($alts -join ', ')
+    }
+}
+
+function Save-Frame {
+    # One still at -At seconds, scaled to -Width px wide. Returns $true if the file was written.
+    param([string]$FFmpeg, [string]$Path, [double]$At, [string]$Out, [int]$Width = 1280)
+    if ($At -lt 0) { $At = 0 }
+    $null = Invoke-Native -Exe $FFmpeg -Arguments @('-hide_banner', '-loglevel', 'error', '-y',
+        '-ss', (Format-Num $At '0.###'), '-i', $Path, '-frames:v', '1', '-vf', ('scale={0}:-2' -f $Width), '-q:v', '2', $Out)
+    return [bool](Test-Path -LiteralPath $Out)
+}
+
+function Save-KillStrip {
+    # 6 frames from 1 s before to 1.5 s after -At, 640 px each, tiled 3x2 (1920 px wide).
+    param([string]$FFmpeg, [string]$Path, [double]$At, [double]$Duration, [string]$Out)
+    $start = [math]::Max(0.0, [math]::Min($At - 1.0, $Duration - 3.0))
+    $vf = 'fps=2,scale=640:-2,tile=3x2'
+    $null = Invoke-Native -Exe $FFmpeg -Arguments @('-hide_banner', '-loglevel', 'error', '-y',
+        '-ss', (Format-Num $start '0.###'), '-t', '3', '-i', $Path, '-vf', $vf, '-frames:v', '1', '-q:v', '3', $Out)
+    return [bool](Test-Path -LiteralPath $Out)
+}
+
+function Invoke-Encode {
+    <#
+      Runs ffmpeg with -Pre (inputs, filters, maps) + video encoder args + -Post, trying
+      h264_nvenc first and libx264 second. -VideoK > 0 means a bitrate target (for -TargetMB).
+      Returns the encoder name that worked, or $null.
+    #>
+    param([string]$FFmpeg, [string[]]$Pre, [string[]]$Post, [string]$Out, [double]$VideoK = 0)
+    foreach ($enc in @('h264_nvenc', 'libx264')) {
+        if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Force }
+        if ($enc -eq 'h264_nvenc') {
+            if ($VideoK -gt 0) {
+                $v = @('-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-b:v', ('{0}k' -f [math]::Floor($VideoK)),
+                       '-maxrate', ('{0}k' -f [math]::Floor($VideoK * 1.3)), '-bufsize', ('{0}k' -f [math]::Floor($VideoK * 2)))
+            } else {
+                $v = @('-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '19', '-b:v', '0')
+            }
+        } else {
+            if ($VideoK -gt 0) {
+                $v = @('-c:v', 'libx264', '-preset', 'veryfast', '-b:v', ('{0}k' -f [math]::Floor($VideoK)),
+                       '-maxrate', ('{0}k' -f [math]::Floor($VideoK * 1.3)), '-bufsize', ('{0}k' -f [math]::Floor($VideoK * 2)))
+            } else {
+                $v = @('-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast')
+            }
+        }
+        $ffArgs = @('-hide_banner', '-loglevel', 'error', '-y') + $Pre + $v + $Post + @($Out)
+        $r = Invoke-Native -Exe $FFmpeg -Arguments $ffArgs
+        if ($r.ExitCode -eq 0 -and (Test-Path -LiteralPath $Out) -and (Get-Item -LiteralPath $Out).Length -gt 0) { return $enc }
+        if ($enc -eq 'h264_nvenc') { Write-Host 'h264_nvenc failed or unavailable (normal on AMD/Intel GPUs); retrying with libx264...' }
+    }
+    if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Force }
+    return $null
+}
+
+function Get-PlayerFile {
+    # player.md next to SKILL.md (one folder up from scripts).
+    return (Join-Path (Split-Path -Parent $PSScriptRoot) 'player.md')
+}
+
+function Get-OutputRoot {
+    # Where saved clips and reels go (a <Game> subfolder is added by the callers):
+    # the NVIDIA save folder when the NVIDIA app is set up, otherwise Videos\Clips.
+    $nv = Get-NvidiaFolders
+    if ($nv.FromRegistry -or (Test-Path -LiteralPath $nv.SaveFolder)) { return $nv.SaveFolder }
+    return (Join-Path (Get-VideosFolder) 'Clips')
+}
+
+function ConvertTo-ClipDate {
+    # Parses a -Since / -Until value. Preferred: "yyyy-MM-dd HH:mm" (local time).
+    # Also accepts "yyyy-MM-dd", "yyyy-MM-ddTHH:mm:ss" and, as a last resort, this PC's date format.
+    param([string]$Text, [string]$Name = 'time')
+    if (-not $Text) { return $null }
+    $t = $Text.Trim()
+    $formats = [string[]]@('yyyy-MM-dd HH:mm', 'yyyy-MM-dd HH:mm:ss', 'yyyy-MM-dd H:mm', 'yyyy-MM-ddTHH:mm',
+                          'yyyy-MM-ddTHH:mm:ss', 'yyyy-MM-dd', 'yyyy.MM.dd HH:mm', 'yyyy.MM.dd')
+    $d = [datetime]::MinValue
+    if ([datetime]::TryParseExact($t, $formats, $script:Inv, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$d)) { return $d }
+    if ([datetime]::TryParse($t, [ref]$d)) { return $d }
+    Write-Host ('BAD_DATE: ' + $Name + ' "' + $Text + '" - use yyyy-MM-dd HH:mm, e.g. 2026-12-05 21:30')
+    exit 1
+}
+
+function Get-TimeWindow {
+    <#
+      Builds the [From, To) window used to select clips by when they were written.
+        -LastHours N      : the last N hours (decimals fine: 0.25 = 15 min, 72 = 3 days)
+        -Since / -Until   : any exact range ("yyyy-MM-dd HH:mm"); either end may be left open
+      Returns $null when none are given. Since/Until win over LastHours.
+    #>
+    param([double]$LastHours = 0, [string]$Since = '', [string]$Until = '')
+    $now = Get-Date
+    $from = $null
+    $to = $null
+    if ($Since -or $Until) {
+        if ($Since) { $from = ConvertTo-ClipDate $Since 'Since' } else { $from = [datetime]::MinValue }
+        if ($Until) { $to = ConvertTo-ClipDate $Until 'Until' } else { $to = $now.AddMinutes(1) }
+        # A bare date for -Until means "through the end of that day".
+        if ($Until -and $Until.Trim() -match '^\d{4}[-.]\d{2}[-.]\d{2}$') { $to = $to.AddDays(1) }
+        if ($to -le $from) {
+            Write-Host ('BAD_RANGE: Until (' + $to.ToString('yyyy-MM-dd HH:mm', $script:Inv) + ') must be after Since (' + $from.ToString('yyyy-MM-dd HH:mm', $script:Inv) + ')')
+            exit 1
+        }
+    } elseif ($LastHours -gt 0) {
+        $from = $now.AddHours(-1 * $LastHours)
+        $to = $now.AddMinutes(1)
+    } else {
+        return $null
+    }
+    $label = ''
+    if ($from -eq [datetime]::MinValue) { $label = 'up to ' + $to.ToString('yyyy-MM-dd HH:mm', $script:Inv) }
+    else { $label = $from.ToString('yyyy-MM-dd HH:mm', $script:Inv) + ' to ' + $to.ToString('yyyy-MM-dd HH:mm', $script:Inv) }
+    return [pscustomobject]@{ From = $from; To = $to; Label = $label }
 }

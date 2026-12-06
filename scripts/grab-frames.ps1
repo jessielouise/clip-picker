@@ -1,56 +1,71 @@
 <#
 .SYNOPSIS
-  Finds recent NVIDIA Highlights clips and extracts review stills for each one.
+  Finds recent game clips, estimates the kill moment in each, and extracts review stills.
 
 .DESCRIPTION
-  For every clip it writes, into %TEMP%\clip-picker\<timestamp>\:
+  Looks in NVIDIA app Highlights (Temp) and saved folders, AMD ReLive, Xbox Game Bar
+  Captures and Medal (or in -Path). For every clip it finds the kill moment from the
+  loudness spike of the shot / elimination sound, then writes into %TEMP%\clip-picker\<stamp>\:
     NN-sheet.jpg  4x2 contact sheet across the whole clip (480 px tiles)
-    NN-end85.jpg  full frame (1280 px wide) at 85% of the clip
-    NN-end97.jpg  full frame (1280 px wide) at 97% of the clip
-  The kill usually lands 80-95% of the way through an auto clip.
+    NN-kill.jpg   full frame (1280 px) just after the detected kill
+    NN-strip.jpg  6 frames, 1 s before to 1.5 s after the kill (640 px each, 3x2)
+    NN-end97.jpg  full frame (1280 px) at 97% (kill feed, XP and quest pops)
 
-  Output: one block per clip (N, Game, Time, Kind, Seconds, MB, Streak, File, Sheet, End85, End97),
-  then a "STREAK n: k kills, clips a, b, c" line per multi-kill streak, then "FRAMES_DIR: <path>".
-  Prints NO_CLIPS when nothing matches.
+  Output: one block per clip, then "STREAK n: ..." lines for multi-kill streaks, then
+  "FRAMES_DIR: <path>". Prints NO_CLIPS when nothing matches.
 
 .PARAMETER Hours
-  Only clips written in the last N hours (default 24). Ignored for -Path unless given explicitly.
+  Only clips written in the last N hours (default 24; decimals fine, 0.5 = 30 min, 168 = a week).
+  Ignored for -Path unless given.
+.PARAMETER Since
+  Only clips written at or after this local time, "yyyy-MM-dd HH:mm" (or "yyyy-MM-dd").
+.PARAMETER Until
+  Only clips written before this local time (a bare date = through the end of that day).
+  Since/Until override -Hours.
 .PARAMETER Game
-  Game folder under Highlights, e.g. Fortnite. Default: every game folder.
+  Only clips whose folder or filename contains this text, e.g. Fortnite.
+.PARAMETER Recorder
+  All (default), NVIDIA, AMD, Xbox or Medal.
 .PARAMETER Path
-  A clip file or a folder of clips to review instead of the Highlights folder.
+  A clip file or a folder of clips to review instead of the recorder folders.
 .PARAMETER StreakGap
   Clips whose timestamps are at most this many seconds apart share a streak id (default 45).
 .PARAMETER Max
   Review at most this many clips, newest first (default 40).
 .PARAMETER IncludeSaved
-  Also look in the NVIDIA save folder (clips the player already saved).
+  NVIDIA only: also look in the NVIDIA save folder. Other recorders' folders are always searched.
+.PARAMETER NoKillDetect
+  Skip the loudness scan and assume the kill is at 85% of each clip.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File grab-frames.ps1 -Hours 6 -Game Fortnite
 #>
 param(
     [double]$Hours = 24,
+    [string]$Since = '',
+    [string]$Until = '',
     [string]$Game = '',
+    [ValidateSet('All', 'NVIDIA', 'AMD', 'Xbox', 'Medal')][string]$Recorder = 'All',
     [string]$Path = '',
     [int]$StreakGap = 45,
     [int]$Max = 40,
-    [switch]$IncludeSaved
+    [switch]$IncludeSaved,
+    [switch]$NoKillDetect
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
-$folders = Get-NvidiaFolders
-$cutoff = (Get-Date).AddHours(-1 * $Hours)
 $useCutoff = $true
+$tw = Get-TimeWindow -LastHours $Hours -Since $Since -Until $Until
 $searched = @()
-$files = @()
+$found = @()   # objects: File, Recorder, Role
 
 function Get-ClipFiles {
     param([string]$Root)
-    if (-not (Test-Path -LiteralPath $Root)) { return @() }
-    return @(Get-ChildItem -LiteralPath $Root -Filter '*.mp4' -Recurse -File -ErrorAction SilentlyContinue)
+    if (-not $Root -or -not (Test-Path -LiteralPath $Root)) { return @() }
+    return @(Get-ChildItem -LiteralPath $Root -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -match '^\.(mp4|mkv|mov)$' })
 }
 
 if ($Path) {
@@ -59,43 +74,40 @@ if ($Path) {
         exit 1
     }
     $item = Get-Item -LiteralPath $Path
-    if ($item.PSIsContainer) {
-        $files = @(Get-ClipFiles $item.FullName)
-    } else {
-        $files = @($item)
-    }
+    $files = @()
+    if ($item.PSIsContainer) { $files = @(Get-ClipFiles $item.FullName) } else { $files = @($item) }
+    foreach ($f in $files) { $found += [pscustomobject]@{ File = $f; Recorder = 'Path'; Role = 'Path' } }
     $searched += $item.FullName
-    if (-not $PSBoundParameters.ContainsKey('Hours')) { $useCutoff = $false }
+    if (-not ($PSBoundParameters.ContainsKey('Hours') -or $Since -or $Until)) { $useCutoff = $false }
 } else {
-    $roots = @()
-    if ($Game) {
-        $roots += (Join-Path $folders.Highlights $Game)
-        if ($IncludeSaved) { $roots += (Join-Path $folders.SaveFolder $Game) }
-    } else {
-        $roots += $folders.Highlights
-        if ($IncludeSaved) { $roots += $folders.SaveFolder }
-    }
-    foreach ($r in $roots) {
-        $searched += $r
-        $files += @(Get-ClipFiles $r)
+    $sources = @(Get-ClipSources -Recorder $Recorder)
+    foreach ($s in $sources) {
+        if ($s.Recorder -eq 'NVIDIA' -and $s.Role -eq 'Saved' -and -not $IncludeSaved) { continue }
+        $searched += ('{0} {1}: {2}{3}' -f $s.Recorder, $s.Role, $s.Path, $(if ($s.Exists) { '' } else { ' (missing)' }))
+        if (-not $s.Exists) { continue }
+        foreach ($f in @(Get-ClipFiles $s.Path)) {
+            $found += [pscustomobject]@{ File = $f; Recorder = $s.Recorder; Role = $s.Role }
+        }
     }
 }
 
-if ($useCutoff) { $files = @($files | Where-Object { $_.LastWriteTime -ge $cutoff }) }
-# De-duplicate by name+size (the same clip can be in Highlights and the save folder).
+if ($Game) { $found = @($found | Where-Object { $_.File.FullName -like "*$Game*" }) }
+if ($useCutoff -and $tw) { $found = @($found | Where-Object { $_.File.LastWriteTime -ge $tw.From -and $_.File.LastWriteTime -lt $tw.To }) }
+
+# De-duplicate by name+size (the same clip can be in Temp and in a saved folder).
 $seen = @{}
 $unique = @()
-foreach ($f in $files) {
-    $k = $f.Name + '|' + $f.Length
-    if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $unique += $f }
+foreach ($x in $found) {
+    $k = $x.File.Name + '|' + $x.File.Length
+    if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $unique += $x }
 }
-$files = $unique
+$found = $unique
 
-if ($files.Count -eq 0) {
+if ($found.Count -eq 0) {
     Write-Output 'NO_CLIPS'
-    Write-Output ('Searched: ' + ($searched -join '; '))
-    if ($useCutoff) { Write-Output ("Window: last $Hours hour(s). Try a larger -Hours, -IncludeSaved, or -Path <folder>.") }
-    Write-Output ('NVIDIA save folder: ' + $folders.SaveFolder)
+    Write-Output 'Searched:'
+    foreach ($s in $searched) { Write-Output ('  ' + $s) }
+    if ($useCutoff -and $tw) { Write-Output ('Window: ' + $tw.Label + '. Try a wider -Hours / -Since, -IncludeSaved, or -Path <folder>.') }
     exit 0
 }
 
@@ -105,8 +117,8 @@ $ffprobe = $tools.ffprobe
 
 # Newest -Max clips, then oldest-first so N follows the match timeline.
 $clips = @()
-foreach ($f in $files) {
-    $clips += [pscustomobject]@{ File = $f; Time = (Get-ClipTime $f); Game = (Get-ClipGame $f) }
+foreach ($x in $found) {
+    $clips += [pscustomobject]@{ File = $x.File; Recorder = $x.Recorder; Time = (Get-ClipTime $x.File); Game = (Get-ClipGame $x.File) }
 }
 $clips = @($clips | Sort-Object Time -Descending | Select-Object -First $Max | Sort-Object Time)
 
@@ -123,7 +135,7 @@ foreach ($c in $clips) {
     $n++
     $info = Get-MediaInfo -FFprobe $ffprobe -Path $c.File.FullName
     if (-not $info.Duration -or $info.Duration -le 0) {
-        Write-Warning ("Skipping unreadable clip: " + $c.File.FullName)
+        Write-Warning ('Skipping unreadable clip: ' + $c.File.FullName)
         continue
     }
     $dur = [double]$info.Duration
@@ -133,39 +145,48 @@ foreach ($c in $clips) {
     }
     $prev = $c
 
+    if ($NoKillDetect) {
+        $km = [pscustomobject]@{ Time = [math]::Round($dur * 0.85, 2); Confidence = 'guess'; Rise = 0.0; Alternatives = '' }
+    } else {
+        $km = Get-KillMoment -FFmpeg $ffmpeg -Path $c.File.FullName -Duration $dur -HasAudio $info.HasAudio
+    }
+
     $tag = '{0:D2}' -f $n
     $sheet = Join-Path $framesDir "$tag-sheet.jpg"
-    $end85 = Join-Path $framesDir "$tag-end85.jpg"
+    $killJpg = Join-Path $framesDir "$tag-kill.jpg"
+    $strip = Join-Path $framesDir "$tag-strip.jpg"
     $end97 = Join-Path $framesDir "$tag-end97.jpg"
 
     # 8 evenly spaced frames tiled 4x2.
     $vf = 'fps=' + (Format-Num (8.0 / $dur) '0.######') + ',scale=480:-2,tile=4x2'
     $null = Invoke-Native -Exe $ffmpeg -Arguments @('-hide_banner', '-loglevel', 'error', '-y',
         '-i', $c.File.FullName, '-vf', $vf, '-frames:v', '1', '-q:v', '3', $sheet)
-
-    foreach ($pair in @(@(0.85, $end85), @(0.97, $end97))) {
-        $at = Format-Num ($dur * $pair[0]) '0.###'
-        $null = Invoke-Native -Exe $ffmpeg -Arguments @('-hide_banner', '-loglevel', 'error', '-y',
-            '-ss', $at, '-i', $c.File.FullName, '-frames:v', '1', '-vf', 'scale=1280:-2', '-q:v', '2', $pair[1])
-    }
+    $null = Save-Frame -FFmpeg $ffmpeg -Path $c.File.FullName -At ([math]::Min($km.Time + 0.15, $dur - 0.05)) -Out $killJpg
+    $null = Save-KillStrip -FFmpeg $ffmpeg -Path $c.File.FullName -At $km.Time -Duration $dur -Out $strip
+    $null = Save-Frame -FFmpeg $ffmpeg -Path $c.File.FullName -At ($dur * 0.97) -Out $end97
 
     $missing = @()
-    foreach ($p in @($sheet, $end85, $end97)) { if (-not (Test-Path -LiteralPath $p)) { $missing += $p } }
-    if ($missing.Count -gt 0) { Write-Warning ("Frame extraction failed for: " + ($missing -join ', ')) }
+    foreach ($p in @($sheet, $killJpg, $strip, $end97)) { if (-not (Test-Path -LiteralPath $p)) { $missing += $p } }
+    if ($missing.Count -gt 0) { Write-Warning ('Frame extraction failed for: ' + ($missing -join ', ')) }
 
     $timeOf[$n] = $c.Time
     $rows += [pscustomobject]@{
-        N       = $n
-        Game    = $c.Game
-        Time    = $c.Time.ToString('yyyy-MM-dd HH:mm:ss', $script:Inv)
-        Kind    = Get-ClipKind $c.File.Name
-        Seconds = [math]::Round($dur, 1)
-        MB      = [math]::Round($c.File.Length / 1MB, 1)
-        Streak  = $streak
-        File    = $c.File.FullName
-        Sheet   = $sheet
-        End85   = $end85
-        End97   = $end97
+        N         = $n
+        Recorder  = $c.Recorder
+        Game      = $c.Game
+        Time      = $c.Time.ToString('yyyy-MM-dd HH:mm:ss', $script:Inv)
+        Kind      = Get-ClipKind $c.File.Name
+        Seconds   = [math]::Round($dur, 1)
+        MB        = [math]::Round($c.File.Length / 1MB, 1)
+        Streak    = $streak
+        Kill      = $km.Time
+        KillConf  = $km.Confidence
+        KillAlt   = $km.Alternatives
+        File      = $c.File.FullName
+        Sheet     = $sheet
+        KillFrame = $killJpg
+        KillStrip = $strip
+        End97     = $end97
     }
 }
 
@@ -176,13 +197,13 @@ if ($rows.Count -eq 0) {
     exit 0
 }
 
-Write-Output ('HIGHLIGHTS: ' + $folders.Highlights)
-Write-Output ('SAVE_FOLDER: ' + $folders.SaveFolder)
+Write-Output 'SEARCHED:'
+foreach ($s in $searched) { Write-Output ('  ' + $s) }
 Write-Output ($rows | Format-List | Out-String -Width 400)
 
 $groups = $rows | Group-Object Streak | Sort-Object { [int]$_.Name }
 foreach ($g in $groups) {
-    $kills = @($g.Group | Where-Object { $_.Kind -eq 'Kill' })
+    $kills = @($g.Group | Where-Object { $_.Kind -ne 'Death' })
     if ($kills.Count -ge 2) {
         $span = [int]($timeOf[$kills[$kills.Count - 1].N] - $timeOf[$kills[0].N]).TotalSeconds
         $line = 'STREAK {0}: {1} kills, clips {2} (over ~{3} s)' -f $g.Name, $kills.Count, (($kills | ForEach-Object { $_.N }) -join ', '), $span
