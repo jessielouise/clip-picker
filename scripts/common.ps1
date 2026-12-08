@@ -321,8 +321,9 @@ function Get-ClipKind {
     # NVIDIA: ".Elimination." = the player got a kill, ".Eliminated." = the player died.
     # Other recorders don't name events, so their clips are "Clip".
     param([Parameter(Mandatory = $true)][string]$Name)
-    if ($Name -match '\.Elimination\.') { return 'Kill' }
-    if ($Name -match '\.Eliminated\.') { return 'Death' }
+    # Multi-kills come as e.g. ".Triple Elimination." (a space in the event word).
+    if ($Name -match '\.(?:[A-Za-z]+ )?Elimination\.') { return 'Kill' }
+    if ($Name -match '\.(?:[A-Za-z]+ )?Eliminated\.') { return 'Death' }
     $m = [regex]::Match($Name, '\.(?<ev>[A-Za-z][A-Za-z_]*)\.DVR\.mp4$')
     if ($m.Success) {
         $ev = $m.Groups['ev'].Value
